@@ -68,6 +68,8 @@ dev = [
     "argus-iris[server,agent,cli]",
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
+    "hypothesis>=6.100",
+    "croniter>=6.0",  # the reference the cron property test compares Cron.matches with; tests only
     "ruff==0.15.16",
     "httpx2>=2.7",
 ]

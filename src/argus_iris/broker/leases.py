@@ -523,6 +523,9 @@ class LeaseBook:
         for rec in self._queue(now):
             if rec.state != "queued":
                 continue  # served already, by a pass an evictor that finished at once started inside this one
+            if rec.deadline and rec.deadline <= now:  # passed since the last tick: refuse it, as tick() would
+                self._end(rec, "refused", now, reason="deadline passed while queued")
+                continue
             if rec.lease_id in self._evicting:
                 if rec.node:
                     reserved[rec.node] += rec.vram_mb
@@ -896,8 +899,10 @@ class LeaseBook:
         self._services.pop(rec.lease_id, None)
         self._evicting.pop(rec.lease_id, None)
         self._constraints.pop(rec.lease_id, None)
-        if rec.request_id:
-            self._by_request.pop((rec.tenant, rec.request_id), None)
+        # Only its own entry: a resumed record carries its request_id without owning it, and a newer lease made under
+        # that id must stay the answer to a retry.
+        if rec.request_id and self._by_request.get((rec.tenant, rec.request_id)) == rec.lease_id:
+            del self._by_request[(rec.tenant, rec.request_id)]
 
     # --- change notification -------------------------------------------------------------------------------------
 

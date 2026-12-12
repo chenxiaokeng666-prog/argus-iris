@@ -18,9 +18,21 @@ from argus_iris.models import MIB, HostMemory
 _CONTAINER_ID = re.compile(r"(?:^|[/-])([0-9a-f]{64})(?:\.scope)?(?:/|$)")
 
 
+def _ascii_int(raw: str) -> int | None:
+    """*raw* as a count the kernel wrote: ASCII digits only. ``str.isdigit`` alone is also true for digits ``int``
+    refuses (a superscript two)."""
+    raw = raw.strip()
+    return int(raw) if raw.isascii() and raw.isdigit() else None
+
+
+def _has_parent_step(path: str) -> bool:
+    return ".." in path.split("/")
+
+
 def read_cgroup(proc_root: Path, pid: int) -> str | None:
     try:
-        return (proc_root / str(pid) / "cgroup").read_text()
+        # A cgroup may be named in any bytes: replace what is not UTF-8 rather than fail the read (and the poll).
+        return (proc_root / str(pid) / "cgroup").read_text(errors="replace")
     except OSError:
         return None
 
@@ -29,12 +41,13 @@ def cgroup_v2_path(cgroup_text: str) -> str | None:
     """The unified-hierarchy path (the ``0::`` line), e.g. ``/system.slice/docker-<id>.scope``.
 
     ``None`` for a path relative to a private cgroup namespace (``/../..``): the agent then runs without
-    ``cgroup: host`` and the path cannot be found under the host's ``/sys/fs/cgroup``.
+    ``cgroup: host`` and the path cannot be found under the host's ``/sys/fs/cgroup``. So is any other path with a
+    ``..`` step: it names nothing under that root.
     """
     for line in cgroup_text.splitlines():
         if line.startswith("0::"):
             path = line[3:].strip()
-            return path if path and not path.startswith("/..") else None
+            return path if path and not _has_parent_step(path) else None
     return None
 
 
@@ -50,15 +63,15 @@ def container_id_from_cgroup(cgroup_text: str) -> str | None:
 
 def read_host_memory(meminfo: Path) -> HostMemory | None:
     try:
-        text = meminfo.read_text()
+        text = meminfo.read_text(errors="replace")
     except OSError:
         return None
     fields: dict[str, int] = {}
     for line in text.splitlines():
         key, _, rest = line.partition(":")
         parts = rest.split()
-        if parts and parts[0].isdigit():
-            fields[key] = int(parts[0])  # kB
+        if parts and (kb := _ascii_int(parts[0])) is not None:
+            fields[key] = kb
     if "MemTotal" not in fields or "MemAvailable" not in fields:
         return None
     return HostMemory(total_mb=fields["MemTotal"] // 1024, available_mb=fields["MemAvailable"] // 1024)
@@ -68,15 +81,18 @@ def read_anon_mb(cgroup_root: Path, cgroup_path: str) -> int | None:
     """``anon`` from a cgroup's ``memory.stat``, in MiB.
 
     Anonymous memory is what ComfyUI's offloaded weights occupy and what only a restart returns; page
-    cache is reclaimable and not counted.
+    cache is reclaimable and not counted. ``None`` for a path that would leave *cgroup_root* (a ``..`` step) or that
+    the OS cannot open.
     """
+    if _has_parent_step(cgroup_path):
+        return None
     stat = cgroup_root / cgroup_path.lstrip("/") / "memory.stat"
     try:
-        text = stat.read_text()
-    except OSError:
+        text = stat.read_text(errors="replace")
+    except (OSError, ValueError):  # ValueError: a NUL in the path
         return None
     for line in text.splitlines():
         key, _, value = line.partition(" ")
-        if key == "anon" and value.strip().isdigit():
-            return int(value) // MIB
+        if key == "anon" and (size := _ascii_int(value)) is not None:
+            return size // MIB
     return None

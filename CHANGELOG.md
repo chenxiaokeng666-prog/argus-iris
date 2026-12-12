@@ -8,6 +8,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 - `docs/adr/`: architecture decision records (cortex ADR-0001's MADR format), with an index, cortex's template and ten
   records backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs, accepted (#83).
+- Property-based tests (Hypothesis, #110) for the eviction plan, the fit arithmetic, the queue's order, the policy
+  schedules (`Cron` compared with croniter, `parse_duration`) and the procfs readers, and a model-based test of the
+  lease lifecycle. `HYPOTHESIS_PROFILE=deep` runs thousands of examples; CI runs a fixed set. `hypothesis` and
+  `croniter` are dev dependencies only.
 
 ### Changed
 
@@ -46,6 +50,16 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- A queued lease whose deadline passed between two ticks is refused when the queue is next served, not granted: the
+  deadline was only checked by `tick()`, so a request, release or finished eviction in that second could grant it
+  late. Found by the lease lifecycle model (#110).
+- A retried `request_id` is still answered with its lease after another lease record carrying the same `request_id`
+  (a `resume` of a lease the broker had forgotten) is pruned; pruning that record used to drop the newer lease's
+  entry, so the retry made a second lease (#110).
+- The agent's procfs readers no longer raise on a file they cannot parse, which failed the whole poll: a figure
+  written in digits `int()` refuses, a file that is not UTF-8, or a cgroup path the OS cannot open now read as "no
+  figure". A cgroup path with a `..` step anywhere (not only at its start) is unusable, and `read_anon_mb` reads
+  nothing for one (#110).
 - A tenant renewal without `X-Argus-Admin-Token` no longer erases the admin token an earlier registration stored.
 - An evictor that finishes at once no longer makes the queue re-admit leases it just granted (a running grant was
   stamped "waiting for ... MB"); a long poll that times out no longer leaves its waiter behind.
