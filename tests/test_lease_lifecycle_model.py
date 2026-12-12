@@ -12,8 +12,8 @@ tests walk the known paths one by one; this checks that no order of them breaks 
 - a granted lease expires exactly when its heartbeats stop for ``ttl_s`` (sooner before the first one); a queued one
   is dropped when nobody polls it, refused when its deadline passes, and never granted before ``not_before``
 - with ``admission: enforce`` and a known ledger, the leases admission granted on a node never need more than the
-  node admits (a ``resume`` and a grant made while the agent was down are let through by design; a grant for a model
-  whose eviction was in flight is not judged)
+  node admits (a ``resume`` and a grant made while the agent was down are let through by design); a model whose
+  eviction is in flight for a queued lease does not count as loaded
 - the evictor is only ever asked for residents admission may evict: idle long enough, not busy, not pinned, not the
   requesting tenant's own, not under a granted lease
 - ``position()`` numbers the queued leases 0, 1, 2, ... with no gap or repeat
@@ -84,7 +84,6 @@ class Known:
     ended_at: datetime | None = None
     resumed: bool = False
     blind: bool = False  # granted on a node whose ledger was unknown (admission fails open)
-    raced: bool = False  # granted for a model that was being evicted for another lease at that moment
 
 
 @dataclass
@@ -177,10 +176,17 @@ class LeaseLifecycle(RuleBasedStateMachine):
 
     # --- what the model expects ----------------------------------------------------------------------------------
 
-    def need(self, k: Known, node: str) -> int:
-        """MB a granted lease adds to the node's ledger: its footprint, less its model if that is loaded there."""
+    def leaving(self) -> set[str]:
+        """Residents an eviction is running for, as far as the book knows (it drops a plan with the plan's lease)."""
+        return {rid for lease_id, plan in self.evicting.items() if lease_id not in self.dropped for rid in plan}
+
+    def need(self, k: Known, node: str, leaving: frozenset[str] | set[str] = frozenset()) -> int:
+        """MB a granted lease adds to the node's ledger: its footprint, less its model if that is loaded there and
+        not one of *leaving* (its memory is promised to the lease it is evicted for)."""
         model = k.ask["target"].partition(":")[2]
-        loaded = any(r.node == node and r.model == model for r in self.residents.values()) if model else False
+        loaded = bool(model) and any(
+            r.node == node and r.model == model and rid not in leaving for rid, r in self.residents.items()
+        )
         return k.ask["vram_mb"] - ((k.ask.get("model_mb") or 0) if loaded else 0)
 
     def never_fits(self, k: Known) -> bool:
@@ -238,11 +244,6 @@ class LeaseLifecycle(RuleBasedStateMachine):
             if now == "granted":
                 k.alive_until = rec.expires_at
                 k.blind = rec.node in self.blind
-                model = k.ask["target"].partition(":")[2]
-                leaving = {rid for ids in self.evicting.values() for rid in ids}
-                k.raced = any(
-                    r.node == rec.node and r.model == model for i, r in self.residents.items() if i in leaving
-                )
             if now in ENDED:
                 k.ended_at = self.now
                 assert rec.ended_at == self.now and rec.expires_at is None
@@ -456,9 +457,8 @@ class LeaseLifecycle(RuleBasedStateMachine):
             held = [k for i, k in self.known.items() if k.state == "granted" and self.book.leases[i].node == node]
             if node in self.blind or any(k.resumed or k.blind for k in held):
                 continue  # no ledger to judge by, or a grant that by design never asked whether it fits
-            if any(k.raced for k in held):
-                continue  # not judged here: its need was counted with the model loaded, and the model then left
-            needs = [self.need(k, node) for k in held]
+            leaving = self.leaving()
+            needs = [self.need(k, node, leaving) for k in held]
             assert sum(needs) <= self.admissible(node) or not any(needs), (
                 f"{node} admits {self.admissible(node)} MB; its granted leases need {needs}"
             )
@@ -561,6 +561,30 @@ def test_a_plan_dropped_with_its_lease_does_not_come_back_when_the_lease_is_resu
     m.request(tenant="b", **ask)  # the same shortfall, so the same resident: nothing the book knows is evicting it
     second = next(i for i in m.known if i != first)
     assert m.evicting[second] == plan
+    check(m)
+    m.teardown()
+
+
+def test_a_model_being_evicted_does_not_count_as_loaded() -> None:
+    """Found in review of the model (#111), pinned: a lease for a model whose eviction was in flight for a queued
+    lease was admitted as if the model were loaded, past the queued lease's reservation."""
+    m = LeaseLifecycle()
+    m.the_world_changes("n2/ollama-n2/big:13b", busy=True, idle_s=0.0)  # nothing on n2 may be evicted
+    ask = {"request_id": None, "ttl_s": 600.0, "wait_s": 300.0, "not_before": None, "deadline": None}
+    m.request(tenant="a", wants="ollama:new:7b", vram_mb=3000, weights=None, priority="realtime", **ask)
+    (head,) = m.known
+    assert m.evicting[head] == ["n1/ollama-n1/old:7b"]
+    m.request(tenant="b", wants="ollama:old:7b", vram_mb=5000, weights=1.0, priority="background", **ask)
+    later = next(i for i in m.known if i != head)
+    assert m.book.leases[later].state == "queued"  # all of it is weights, and they are on their way out
+    check(m)
+
+    class Draw:  # stands in for hypothesis's data: always the head's plan
+        def draw(self, strategy):
+            return head
+
+    m.evictions_done(Draw(), confirmed=True)
+    assert (m.book.leases[head].state, m.book.leases[later].state) == ("granted", "queued")
     check(m)
     m.teardown()
 

@@ -48,7 +48,7 @@ import contextlib
 import fnmatch
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -203,11 +203,12 @@ def _meets(state: NodeState | None, c: GpuConstraints) -> bool:
     return not (c.bf16 and gpu.bf16 is False)
 
 
-def _new_mb(rec: LeaseRecord, state: NodeState) -> int:
+def _new_mb(rec: LeaseRecord, state: NodeState, leaving: Set[str] = frozenset()) -> int:
     """VRAM *rec* adds on top of the node's ledger, which already counts residents: a model that is loaded needs only
-    its working set (DESIGN.md, Admission)."""
+    its working set (DESIGN.md, Admission). A resident in *leaving* (ids being evicted for a queued lease) does not
+    count as loaded: its memory is promised to that lease, and the model has to be loaded again."""
     model = _model_key(target_model(rec.target))
-    loaded = model is not None and any(_model_key(r.model) == model for r in state.residents)
+    loaded = model is not None and any(_model_key(r.model) == model and r.id not in leaving for r in state.residents)
     return rec.working_mb + (0 if loaded else (rec.model_mb or 0))
 
 
@@ -224,24 +225,30 @@ def _own_credit(rec: LeaseRecord, state: NodeState, granted: list[LeaseRecord]) 
     return max(0, own - others)
 
 
-def _need(rec: LeaseRecord, state: NodeState, granted: list[LeaseRecord]) -> int:
+def _need(rec: LeaseRecord, state: NodeState, granted: list[LeaseRecord], leaving: Set[str] = frozenset()) -> int:
     """What *rec* adds on top of the node's ledger: :func:`_new_mb` less its tenant's own held memory."""
-    return max(0, _new_mb(rec, state) - _own_credit(rec, state, granted))
+    return max(0, _new_mb(rec, state, leaving) - _own_credit(rec, state, granted))
 
 
 def _fit(
-    node: str, state: NodeState | None, rec: LeaseRecord, granted: list[LeaseRecord], reserved: int = 0
+    node: str,
+    state: NodeState | None,
+    rec: LeaseRecord,
+    granted: list[LeaseRecord],
+    reserved: int = 0,
+    leaving: Set[str] = frozenset(),
 ) -> tuple[bool | None, int | None]:
-    """Would *rec* fit on *node* beside the leases granted there and *reserved* (the queue head's claim)?
+    """Would *rec* fit on *node* beside the leases granted there and *reserved* (the queue head's claim)? *leaving*
+    is as for :func:`_new_mb`.
 
     The ledger's ``admissible_mb`` already holds DESIGN.md's inequality for residents (managed residents + reserve +
     headroom <= total, and NVML free); granted leases add what is not yet resident. ``(None, None)`` with no ledger.
     """
     if state is None or state.ledger is None:
         return None, None
-    held = sum(_need(o, state, granted) for o in granted if o.node == node and o is not rec)
+    held = sum(_need(o, state, granted, leaving) for o in granted if o.node == node and o is not rec)
     admissible = max(0, state.ledger.admissible_mb - held - reserved)
-    return _need(rec, state, granted) <= admissible, admissible
+    return _need(rec, state, granted, leaving) <= admissible, admissible
 
 
 def _capacity(state: NodeState | None, config: BrokerConfig, node: str) -> int | None:
@@ -465,9 +472,15 @@ class LeaseBook:
     def _granted(self) -> list[LeaseRecord]:
         return [o for o in self.leases.values() if o.state == "granted"]
 
+    def _leaving(self) -> set[str]:
+        """Ids of the residents being evicted for a queued lease."""
+        return set().union(*self._evicting.values())
+
     def _grant(self, rec: LeaseRecord, now: datetime, where: Candidate | None, *, why: str | None = None) -> None:
         state = self._nodes().get(where.node) if where else None
-        fits, admissible = _fit(where.node, state, rec, self._granted()) if where else (None, None)
+        fits, admissible = (
+            _fit(where.node, state, rec, self._granted(), leaving=self._leaving()) if where else (None, None)
+        )
         rec.state = "granted"
         rec.node = where.node if where else None
         rec.device = where.device if where else None
@@ -541,13 +554,15 @@ class LeaseBook:
             self._grant(rec, now, cands[0])
             return
 
-        nodes, granted = self._nodes(), self._granted()
+        nodes, granted, leaving = self._nodes(), self._granted(), self._leaving()
         for c in cands:
-            fits, _ = _fit(c.node, nodes.get(c.node), rec, granted, reserved[c.node])
+            fits, _ = _fit(c.node, nodes.get(c.node), rec, granted, reserved[c.node], leaving)
             if fits is not False:  # fits, or no ledger to say otherwise (agent down): fail open
                 self._grant(rec, now, c)
                 return
 
+        # Whether it could ever fit is asked with the model counted as loaded wherever it is, leaving or not: an
+        # eviction that fails leaves it there.
         caps = [_capacity(nodes.get(c.node), self.config, c.node) for c in cands]
         if all(cap is not None for cap in caps) and all(
             _need(rec, nodes[c.node], granted) > cap for c, cap in zip(cands, caps, strict=True)
@@ -560,8 +575,8 @@ class LeaseBook:
         plans = []  # (cost, candidate order, candidate, victims, short)
         for i, c in enumerate(cands):
             state = nodes[c.node]
-            _, admissible = _fit(c.node, state, rec, granted, reserved[c.node])
-            short = _need(rec, state, granted) - (admissible or 0)
+            _, admissible = _fit(c.node, state, rec, granted, reserved[c.node], leaving)
+            short = _need(rec, state, granted, leaving) - (admissible or 0)
             victims = self._plan(rec, c, state, short, granted, now)
             if victims:
                 same = sum(1 for v in victims if self._class_of(v) == rec.priority)
@@ -580,17 +595,17 @@ class LeaseBook:
         def still_short(c: Candidate) -> int:
             """What the node would still lack once the leases granted on it are released: wait where that frees it."""
             state = nodes[c.node]
-            _, admissible = _fit(c.node, state, rec, granted, reserved[c.node])
-            held = sum(_need(o, state, granted) for o in granted if o.node == c.node)
-            return max(0, _need(rec, state, granted) - (admissible or 0) - held)
+            _, admissible = _fit(c.node, state, rec, granted, reserved[c.node], leaving)
+            held = sum(_need(o, state, granted, leaving) for o in granted if o.node == c.node)
+            return max(0, _need(rec, state, granted, leaving) - (admissible or 0) - held)
 
         first = min(cands, key=still_short)  # ties keep placement order
-        _, admissible = _fit(first.node, nodes.get(first.node), rec, granted, reserved[first.node])
+        _, admissible = _fit(first.node, nodes.get(first.node), rec, granted, reserved[first.node], leaving)
         rec.node = first.node
         reserved[first.node] += rec.vram_mb  # the head's reservation: nothing lower takes this node's memory
         self._say(
             rec,
-            f"waiting for {_need(rec, nodes[first.node], granted) - (admissible or 0)} MB on {first.node}: "
+            f"waiting for {_need(rec, nodes[first.node], granted, leaving) - (admissible or 0)} MB on {first.node}: "
             + ("nothing idle to evict" if self._evict is not None else "eviction is off"),
         )
 
@@ -627,7 +642,7 @@ class LeaseBook:
         been idle, and loaded, for ``admission_same_class_idle_s``. Lower classes are taken first, then the longest
         idle; then any victim the rest already cover is dropped.
         """
-        busy = set().union(*self._evicting.values()) if self._evicting else set()
+        busy = self._leaving()
         here = [o for o in granted if o.node == where.node]
         in_use_models = {_model_key(target_model(o.target)) for o in here} - {None}
         in_use_services = {
