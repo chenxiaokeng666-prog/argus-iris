@@ -50,6 +50,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- A lease for a model that is being evicted for a queued lease is no longer admitted as if the model were loaded: its
+  weights count towards what it needs until the eviction ends, so it waits behind that lease instead of taking the
+  memory being freed for it. Found in review of the lease lifecycle model (#111).
 - A queued lease whose deadline passed between two ticks is refused when the queue is next served, not granted: the
   deadline was only checked by `tick()`, so a request, release or finished eviction in that second could grant it
   late. Found by the lease lifecycle model (#110).
