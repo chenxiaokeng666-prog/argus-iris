@@ -58,13 +58,28 @@ Five minutes, nothing to clone or build. You need an NVIDIA GPU and Docker with 
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 (check: `docker run --rm --gpus all ubuntu nvidia-smi`).
 
+Linux or macOS:
+
 ```bash
 mkdir iris && cd iris
 for f in compose.yaml iris.yaml policy.yaml; do
-  curl -fsSLO https://raw.githubusercontent.com/smk762/argus-iris/dev/deploy/standalone/$f
+  curl -fsSLO https://raw.githubusercontent.com/smk762/argus-iris/main/deploy/standalone/$f
 done
 docker compose up -d
 ```
+
+Windows, in PowerShell with Docker Desktop (turn on host networking first: Settings → Resources → Network). Windows is
+not tested yet, see [Platforms](#platforms):
+
+```powershell
+mkdir iris; cd iris
+foreach ($f in "compose.yaml", "iris.yaml", "policy.yaml") {
+  Invoke-WebRequest "https://raw.githubusercontent.com/smk762/argus-iris/main/deploy/standalone/$f" -OutFile $f
+}
+docker compose up -d
+```
+
+The files come from `main`, the latest release, so they match the image they pull.
 
 Open **http://localhost:8120/ui/**. Within a few seconds you should see:
 
@@ -72,9 +87,9 @@ Open **http://localhost:8120/ui/**. Within a few seconds you should see:
 - **Residents**: what is loaded on the card. ComfyUI and Ollama models appear by name, and any other GPU process in a
   Docker container by its container name.
 - **Services**: ComfyUI and Ollama, up or down. Ollama is expected on `localhost:11434` and ComfyUI on
-  `localhost:8188`. Edit [iris.yaml](https://github.com/smk762/argus-iris/blob/dev/deploy/standalone/iris.yaml) to change or remove them, then `docker compose restart broker`.
+  `localhost:8188`. Edit [iris.yaml](https://github.com/smk762/argus-iris/blob/main/deploy/standalone/iris.yaml) to change or remove them, then `docker compose restart broker`.
 - A policy note on each resident, such as *idle-kill in 27m (report-only)*. Nothing is unloaded until you add
-  `enforce: true` to a rule in [policy.yaml](https://github.com/smk762/argus-iris/blob/dev/deploy/standalone/policy.yaml).
+  `enforce: true` to a rule in [policy.yaml](https://github.com/smk762/argus-iris/blob/main/deploy/standalone/policy.yaml).
 - Buttons that change something ask for a token, which the broker made on its first start:
   `docker compose exec broker argus-iris token` for warm, evict and leases, and
   `docker compose exec broker argus-iris token --operator` for the **Manage** tab, where you add services and GPU hosts.
@@ -83,7 +98,7 @@ Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the br
 `docker compose down` stops both. The tokens live in the `iris-state` volume with the registrations, so
 `docker compose down -v` deletes them, and the next start makes new ones.
 
-**Without Docker** (Python 3.11+), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
+**Without Docker** (Python 3.11+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
 
 ```bash
 IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
