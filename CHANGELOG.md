@@ -6,6 +6,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- The dashboard's **Manage** tab adds, edits and removes services and GPU hosts (the `/operator` routes) with the
+  operator token, and tests an address from the broker before saving it: each step passed or failed, and what to try
+  for the one that failed. `/registry` nodes gain `reserve_mb` and `headroom_mb`.
 - `deploy/standalone/`: one machine, one GPU, ComfyUI and Ollama, from the published image with nothing to clone or
   build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
   `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
