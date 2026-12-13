@@ -411,3 +411,23 @@ def test_route_paths_must_be_absolute(path: str) -> None:
     svc = {**CONFIG["services"][1], "unload_path": path}
     with pytest.raises(ValidationError):
         BrokerConfig.model_validate({**CONFIG, "services": [svc]})
+
+
+def test_a_node_carries_what_its_agent_cannot_read(monkeypatch) -> None:
+    from argus_iris.broker.config import NodeConfig  # noqa: PLC0415
+    from argus_iris.broker.state import compose_node  # noqa: PLC0415
+
+    snap = NodeSnapshot(
+        node="gpu0",
+        taken_at=datetime.now(UTC),
+        agent_version="x",
+        gpus=[],
+        processes=[],
+        nvml_error="NVMLError_LibraryNotFound: NVML Shared Library Not Found",
+        docker_error="docker unreachable: [Errno 2] No such file or directory",
+    )
+    state = compose_node("gpu0", NodeConfig(agent_url="http://a:9110"), [], snap)
+    assert state.reachable and state.nvml_error.startswith("NVMLError_LibraryNotFound")
+    assert state.docker_error.startswith("docker unreachable") and state.error == state.nvml_error
+    gone = compose_node("gpu0", NodeConfig(agent_url="http://a:9110"), [], None, agent_error="ConnectError: refused")
+    assert (gone.error, gone.nvml_error, gone.docker_error) == ("ConnectError: refused", None, None)

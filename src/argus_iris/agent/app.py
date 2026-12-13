@@ -230,6 +230,7 @@ class Agent:
             host=procfs.read_host_memory(self.settings.proc_root / "meminfo"),
             containers=containers,
             nvml_error=sample.error,
+            docker_error=self._poll_docker_error,
             inventory=inventory,
         )
         self.last_poll_monotonic = now
