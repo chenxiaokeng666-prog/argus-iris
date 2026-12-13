@@ -10,6 +10,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
   `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
   leads with it, says who iris is for and which platforms it runs on, and links `dev` instead of `main` (#115).
+- Operators can add, change and remove services and nodes over the API (`/operator/…`, ADR-0015), kept in the state
+  directory beside registrations; the config file still wins. `POST /operator/probe` says whether the broker reaches an
+  address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).
+  These routes need the new operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold; a standalone broker
+  generates it (`argus-iris token --operator`). `/health` gains `operator_token`.
 - `docs/compatibility.md`: platforms, several GPUs on one host (one agent, a node per `gpu` index), Docker, Podman and
   processes outside containers, vLLM / llama.cpp / LM Studio through `adapter: external`, and taking a lease over plain
   HTTP without the argus-cortex client (#119). `docs/operating.md` gains a Troubleshooting section: unreachable agents,
