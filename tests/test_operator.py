@@ -77,6 +77,7 @@ def test_an_operator_adds_a_node_and_a_service_that_survive_a_restart(env):
     assert (row["origin"], row["admin_token"]) == ("operator", True)
     view = client.get("/operator", headers=OP).json()
     assert [s["id"] for s in view["services"]] == ["comfy-lab"] and [n["name"] for n in view["nodes"]] == ["lab"]
+    assert (view["nodes"][0]["reserve_mb"], view["nodes"][0]["headroom_mb"]) == (1000, 512)  # the edit form keeps them
     assert view["config_file"] == {"nodes": ["gpu0"], "services": ["ollama"]}
     for body in (client.get("/services").text, client.get("/operator", headers=OP).text, client.get("/config").text):
         assert "svc-secret" not in body
