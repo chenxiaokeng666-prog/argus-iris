@@ -52,6 +52,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- The standalone compose file generates the caller and operator tokens (`IRIS_GENERATE_CALLER_TOKEN: "1"`, ADR-0014)
+  in its `iris-state` volume, instead of commented-out lines for a `broker.env`. The quickstart says how to read them
+  (`docker compose exec broker argus-iris token`, `--operator`) and that `down -v` makes new ones. Settings such as
+  `IRIS_BIND` go in compose's own `.env`; no token goes through an `env_file` (ADR-0011).
 - The package description and `argus-iris --help` no longer say iris is only for the Argus suite (#118).
 - ADR-0012 (an announced node keeps its agent URL until an operator forgets it) is accepted (#131).
 - `/registry` shows a node's last refused announcement (`refused`: the URL it came from, when, and how many), so a

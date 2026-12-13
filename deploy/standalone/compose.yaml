@@ -3,7 +3,14 @@
 #
 #   docker compose up -d          # then open http://localhost:8120/ui/
 #   docker compose logs -f        # what the broker and agent say
-#   docker compose down           # stop (add -v to forget registrations)
+#   docker compose down           # stop (add -v to forget registrations and make new tokens)
+#   docker compose exec broker argus-iris token              # the caller token: dashboard warm/evict, leases
+#   docker compose exec broker argus-iris token --operator   # the operator token: the dashboard's Manage tab
+#
+# Tokens: the broker makes both on its first start and keeps them in the iris-state volume (mode 600), so they survive
+# restarts and upgrades; `down -v` deletes them with the volume. Never put a token in this file or in an env_file: the
+# container environment is what `docker inspect` shows (ADR-0011). Settings such as IRIS_BIND, IRIS_PORT and IRIS_TAG
+# go in a .env file beside this one, which compose reads for the ${...} below.
 #
 # Both containers use the host's network, so "localhost" in iris.yaml is this machine: an Ollama or ComfyUI listening on
 # 127.0.0.1 is reachable as it is. Both listen on 127.0.0.1 only. Reaching the agent's port is host access (it holds the
@@ -27,21 +34,17 @@ services:
     volumes:
       - ./iris.yaml:/etc/argus-iris/iris.yaml:ro
       - ./policy.yaml:/etc/argus-iris/policy.yaml:ro
-      - iris-state:/var/lib/argus-iris        # registrations, across restarts
-      # Tokens: uncomment this, the group_add below and ARGUS_ENV_FILE, after writing /etc/argus/iris/broker.env
-      # (docs/operating.md "Tokens"). Never put a token in this file's environment: `docker inspect` shows it.
-      # - /etc/argus/iris:/etc/argus/iris:ro
-    # group_add: ["8120"]                     # broker.env's group
+      - iris-state:/var/lib/argus-iris        # registrations, the Manage tab's entries and the tokens
     environment:
       IRIS_HOST: ${IRIS_BIND:-127.0.0.1}
       IRIS_PORT: ${IRIS_PORT:-8120}
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
       IRIS_POLICY: /etc/argus-iris/policy.yaml
       IRIS_STATE_DIR: /var/lib/argus-iris
-      # No token file: the dashboard and every read work, but the routes that change something (leases, tenant
-      # registration, warm, evict) answer 403 until ARGUS_GPU_BROKER_TOKEN is set (ADR-0013). See "Tokens" above.
-      ARGUS_ENV_FILE: "off"
-      # ARGUS_ENV_FILE: /etc/argus/iris/broker.env
+      # A switch, not a token: make the caller and operator tokens in IRIS_STATE_DIR when none is set (ADR-0014).
+      # Without them every route that changes something answers 403 (ADR-0013). See "Tokens" above.
+      IRIS_GENERATE_CALLER_TOKEN: "1"
+      ARGUS_ENV_FILE: "off"     # no broker.env here: the generated tokens take its place
 
   agent:  # nosemgrep: service-peer-label standalone install outside the suite: no peer looks it up
     image: *image
