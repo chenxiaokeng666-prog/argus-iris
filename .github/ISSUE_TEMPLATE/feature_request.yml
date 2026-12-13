@@ -1,0 +1,21 @@
+name: Feature request
+description: Something iris should do, or support, that it does not yet
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do with your GPUs, and where iris gets in the way or falls short.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+      description: How you would like it to work. A config snippet or a sketch of the dashboard is welcome.
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: The GPUs and the services that share them, e.g. "2× RTX 3090, ComfyUI, Ollama, vLLM, a nightly LoRA run"
