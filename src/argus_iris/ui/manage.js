@@ -34,11 +34,17 @@ const view = { data: null, nodes: [], broker: null };
 function hostPart(host) {
   return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host; // IPv6 literal
 }
-const joinUrl = (scheme, host, port) => `${scheme}://${hostPart(host.trim())}${port ? `:${port}` : ""}`;
+const DEFAULT_PORT = { http: "80", https: "443" };
+// The scheme's default port is left out, as URL() leaves it out, so an unchanged edit saves the same URL. `base` is a
+// path the saved URL already had (a service behind a reverse proxy at /ollama): kept, not editable here.
+const joinUrl = (scheme, host, port, base = "") =>
+  `${scheme}://${hostPart(host.trim())}${port && String(port) !== DEFAULT_PORT[scheme] ? `:${port}` : ""}${base}`;
 function splitUrl(url) {
   const u = new URL(url);
-  return { scheme: u.protocol.replace(":", ""), host: u.hostname.replace(/^\[|\]$/g, ""), port: u.port, path: u.pathname };
+  const scheme = u.protocol.replace(":", "");
+  return { scheme, host: u.hostname.replace(/^\[|\]$/g, ""), port: u.port || DEFAULT_PORT[scheme] || "", path: u.pathname };
 }
+const basePath = (u) => (u.path === "/" ? "" : u.path.replace(/\/$/, ""));
 // A URL pasted into the host field fills scheme, host and port (and the path, where the form has one).
 function acceptPastedUrl(form, pathField) {
   const host = form.elements.host;
@@ -167,7 +173,7 @@ const svcForm = $("#service-form");
 const svcPathed = () => !PROBE_PATH[svcForm.elements.adapter.value]; // argus-http and external name their health path
 function svcBaseUrl() {
   const f = svcForm.elements;
-  return joinUrl(f.scheme.value, f.host.value, f.port.value);
+  return joinUrl(f.scheme.value, f.host.value, f.port.value, svcForm.dataset.base ?? "");
 }
 function svcProbeUrl() {
   const path = svcPathed() ? (svcForm.elements.health_path.value || "/health") : PROBE_PATH[svcForm.elements.adapter.value];
@@ -184,6 +190,7 @@ acceptPastedUrl(svcForm, "health_path");
 function openService(row = null) {
   svcForm.reset();
   svcForm.dataset.editing = row ? row.id : "";
+  svcForm.dataset.base = "";
   $("#service-title").textContent = row ? `Edit ${row.id}` : "Add a service";
   const f = svcForm.elements;
   f.id.readOnly = Boolean(row);
@@ -191,6 +198,7 @@ function openService(row = null) {
   if (!view.nodes.length) f.node.append(el("option", { value: "", text: "no GPU host yet: add one first" }));
   if (row) {
     const u = splitUrl(row.base_url);
+    svcForm.dataset.base = basePath(u);
     Object.assign(f.id, { value: row.id });
     f.node.value = row.node;
     f.adapter.value = row.adapter;
@@ -240,19 +248,22 @@ svcForm.addEventListener("submit", async (e) => {
 const nodeDlg = $("#node-dialog");
 const nodeForm = $("#node-form");
 acceptPastedUrl(nodeForm, null);
-const nodeAgentUrl = () => joinUrl(nodeForm.elements.scheme.value, nodeForm.elements.host.value, nodeForm.elements.port.value);
+const nodeAgentUrl = () =>
+  joinUrl(nodeForm.elements.scheme.value, nodeForm.elements.host.value, nodeForm.elements.port.value, nodeForm.dataset.base ?? "");
 function openNode(row = null) {
   nodeForm.reset();
   nodeForm.dataset.headroom = "";
+  nodeForm.dataset.base = "";
   const f = nodeForm.elements;
   $("#node-title").textContent = row ? `Edit ${row.name}` : "Add a GPU host";
   f.name.readOnly = Boolean(row);
   if (row) {
     const u = splitUrl(row.agent_url);
+    nodeForm.dataset.base = basePath(u);
     f.name.value = row.name;
     f.scheme.value = u.scheme;
     f.host.value = u.host;
-    f.port.value = u.port || "9110";
+    f.port.value = u.port;
     f.gpu.value = row.gpu ?? 0;
     f.reserve_mb.value = row.reserve_mb ?? "";
     nodeForm.dataset.headroom = row.headroom_mb ?? "";

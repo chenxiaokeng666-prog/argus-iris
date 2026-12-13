@@ -55,7 +55,7 @@ def read_token(path: Path) -> str | None:
         return None
     except OSError as exc:
         raise TokenFileRefused(f"{path} cannot be opened: {exc.strerror}") from exc
-    with os.fdopen(fd) as fh:
+    with os.fdopen(fd, "rb") as fh:
         st = os.fstat(fh.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise TokenFileRefused(f"{path} is not a regular file")
@@ -63,7 +63,11 @@ def read_token(path: Path) -> str | None:
             raise TokenFileRefused(f"{path} belongs to uid {st.st_uid}, not this process's {os.geteuid()}")
         if stat.S_IMODE(st.st_mode) & 0o077:
             raise TokenFileRefused(f"{path} is mode {stat.S_IMODE(st.st_mode):o}: others may read it (want 600)")
-        token = fh.read().strip()
+        raw = fh.read(4096)
+    try:
+        token = raw.decode("ascii").strip()
+    except UnicodeDecodeError:
+        raise TokenFileRefused(f"{path} does not hold one token (not plain text)") from None
     if not token or any(c.isspace() for c in token):
         raise TokenFileRefused(f"{path} does not hold one token")
     return token

@@ -103,3 +103,10 @@ def test_the_cli_prints_the_generated_token_and_says_when_there_is_none(standalo
     ensure_caller_token(config())
     shown = runner.invoke(cli, ["token", "--config", str(cfg)])
     assert shown.exit_code == 0 and shown.stdout.strip() == standalone.read_text().strip()
+
+
+def test_a_token_file_that_is_not_text_is_refused_not_a_crash(standalone):
+    standalone.write_bytes(b"\xff\xfe\x00token")
+    standalone.chmod(0o600)
+    assert ensure_caller_token(config()) is None
+    assert os.environ[NAME] == ""

@@ -471,7 +471,11 @@ def create_app(
             raise HTTPException(409, f"node {name!r} is in the config file")
         if name in broker.registry.operator_nodes:
             raise HTTPException(409, f"node {name!r} was added by an operator: DELETE /operator/nodes/{name}")
-        if not broker.registry.forget_node(name):
+        try:
+            forgotten = broker.registry.forget_node(name)
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not forgotten:
             raise HTTPException(404, f"no announced node {name!r}")
         broker.reconcile()
         return {"node": name, "forgotten": True}

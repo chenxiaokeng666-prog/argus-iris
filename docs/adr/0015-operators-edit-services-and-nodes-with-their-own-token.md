@@ -59,6 +59,10 @@ from the broker's host. ADR-0008 already keeps a registration from naming its ow
 - Bad: one more secret. Production needs `IRIS_OPERATOR_TOKEN` in its broker file and the Octopus prelude before the
   routes open there; until then they are closed.
 - Bad: one shared operator credential, unattributed, until logins land.
+- Bad: a node added here gets no container actions (warm by start, evict by stop) until its agent, holding the agent
+  token, announces itself from the node's own URL (`IRIS_AGENT_NODE` and `IRIS_BROKER_URL`). Until then iris sends it
+  no agent token, so an entry cannot send that secret to a host of its choosing. For the same reason, an operator
+  node may not take a name an agent announced (409), as an announcement may not move a held node (ADR-0012).
 
 ## When to revisit
 

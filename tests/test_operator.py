@@ -253,3 +253,108 @@ def test_the_probe_route_answers_with_steps_and_hints(env, monkeypatch):
     body = r.json()
     assert r.status_code == 200 and body["ok"] is False
     assert body["hints"][0]["try"] and body["docs"][0].endswith("operating.md#troubleshooting")
+
+
+# --- release review (#144) ---------------------------------------------------------------------------------------
+
+
+def test_an_operator_service_on_an_announced_node_survives_a_restart(env):
+    broker = make_broker()
+    broker.registry.announce("gpu1", "http://192.168.1.21:9110")
+    broker.reconcile()
+    client = client_for(broker)
+    on_gpu1 = {**COMFY, "node": "gpu1", "base_url": "http://192.168.1.21:8188"}
+    assert client.put("/operator/services/comfy1", json=on_gpu1, headers=OP).status_code == 200
+    again = make_broker()  # loads registrations.json from IRIS_STATE_DIR
+    assert any(s.id == "comfy1" and s.node == "gpu1" for s in again.config.services)
+
+
+def test_an_operator_cannot_take_an_announced_nodes_name(env):
+    broker = make_broker()
+    broker.registry.announce("gpu1", "http://192.168.1.21:9110")
+    broker.reconcile()
+    r = client_for(broker).put("/operator/nodes/gpu1", json={"agent_url": "http://10.6.6.6:9110"}, headers=OP)
+    assert r.status_code == 409 and "DELETE /nodes/gpu1" in r.json()["detail"]
+    assert broker.config.nodes["gpu1"].agent_url == "http://192.168.1.21:9110"
+
+
+def test_an_announced_node_with_operator_services_is_not_forgotten(env):
+    broker = make_broker()
+    broker.registry.announce("gpu1", "http://192.168.1.21:9110")
+    broker.reconcile()
+    client = client_for(broker)
+    client.put("/operator/services/comfy1", json={**COMFY, "node": "gpu1"}, headers=OP)
+    r = client.delete("/nodes/gpu1", headers=CALLER)
+    assert r.status_code == 409 and "comfy1" in r.json()["detail"]
+    assert "gpu1" in broker.config.nodes
+    client.delete("/operator/services/comfy1", headers=OP)
+    assert client.delete("/nodes/gpu1", headers=CALLER).json()["forgotten"] is True
+
+
+async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_announced(env, monkeypatch):
+    from argus_iris.broker.actions import ActionError, container_action  # noqa: PLC0415
+
+    monkeypatch.setenv("IRIS_AGENT_TOKEN", "agent-secret")
+    sent: list[httpx.Request] = []
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    broker = Broker(BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agent)))
+    broker.registry.put_operator_node(
+        "lab",
+        BrokerConfig.model_validate(CONFIG).nodes["gpu0"].model_copy(update={"agent_url": "http://10.6.6.6:9110"}),
+    )
+    broker.registry.put_operator_service(operator_service("comfy-lab"))
+    broker.reconcile()
+    svc = next(s for s in broker.config.services if s.id == "comfy-lab")
+    with pytest.raises(ActionError, match="has not yet announced itself") as exc:
+        await container_action(broker, svc, "start")
+    assert exc.value.status == 409 and sent == []  # the token never left the broker
+
+    broker.registry.announce("lab", "http://10.6.6.7:9110")  # another address proves nothing
+    with pytest.raises(ActionError):
+        await container_action(broker, svc, "start")
+    broker.registry.announce("lab", "http://10.6.6.6:9110")  # an agent with the token, at the node's own URL
+    await container_action(broker, svc, "start")
+    assert sent[0].headers["Authorization"] == "Bearer agent-secret"
+
+    broker.registry.put_operator_node(
+        "lab", broker.config.nodes["lab"].model_copy(update={"agent_url": "http://10.6.6.8:9110"})
+    )  # moved: it has to prove itself again
+    with pytest.raises(ActionError):
+        await container_action(broker, svc, "start")
+
+
+def operator_service(service_id: str):
+    from argus_iris.broker.registry import OperatorService  # noqa: PLC0415
+
+    return OperatorService.model_validate({**COMFY, "id": service_id})
+
+
+def test_an_operator_node_that_moves_forgets_what_was_learnt_on_the_old_machine(env):
+    broker = make_broker()
+    client = client_for(broker)
+    client.put("/operator/nodes/lab", json={"agent_url": "http://192.168.1.20:9110"}, headers=OP)
+    broker.peaks["lab/comfy"] = 20000
+    broker.peaks["gpu0/ollama"] = 5000
+    client.put("/operator/nodes/lab", json={"agent_url": "http://192.168.1.20:9110"}, headers=OP)  # unchanged
+    assert broker.peaks["lab/comfy"] == 20000
+    client.put("/operator/nodes/lab", json={"agent_url": "http://192.168.1.99:9110"}, headers=OP)
+    assert "lab/comfy" not in broker.peaks and broker.peaks["gpu0/ollama"] == 5000
+    assert broker.nodes["lab"].agent_url == "http://192.168.1.99:9110"
+
+
+@pytest.mark.parametrize("url", ["http://[fe80::1", "http://bad\x00host:80/", "http://bad host:80/"])
+async def test_a_malformed_url_is_a_failed_parse_not_an_error(url):
+    async with httpx.AsyncClient() as client:
+        out = await probe(url, client)
+    assert not out.ok and out.steps[-1].step == "parse"
+
+
+async def test_a_redirect_is_not_a_pass():
+    server, port = await serve_once(b"HTTP/1.1 301 Moved\r\nLocation: https://x/\r\nContent-Length: 0\r\n\r\n")
+    async with server, httpx.AsyncClient() as client:
+        out = await probe(f"http://127.0.0.1:{port}/health", client)
+    assert not out.ok and out.steps[-1].ok is False and "redirects" in out.hints[0].problem

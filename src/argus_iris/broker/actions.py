@@ -67,7 +67,16 @@ async def _start_container(broker: Broker, svc: ServiceConfig) -> None:
 
 async def container_action(broker: Broker, svc: ServiceConfig, action: Literal["start", "stop", "restart"]) -> None:
     """Ask the node's agent to start, stop or restart *svc*'s container (the agent's own allowlist still applies)."""
-    node = broker.config.nodes[svc.node]
+    node = broker.config.nodes.get(svc.node)
+    if node is None:
+        raise ActionError(f"cannot {action} {svc.container}: node {svc.node!r} is not known", 409)
+    if not broker.registry.agent_token_allowed(svc.node):
+        raise ActionError(
+            f"cannot {action} {svc.container}: node {svc.node!r} was added from Manage, and its agent has not yet "
+            f"announced itself from {node.agent_url}, so iris does not send it the agent token (ADR-0015). Start the "
+            f"agent with IRIS_AGENT_NODE={svc.node} and IRIS_BROKER_URL set to this broker, or put the node in iris.yaml",
+            409,
+        )
     token = os.environ.get(broker.config.agent_token_env, "")
     if not token:
         raise ActionError(

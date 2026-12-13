@@ -472,16 +472,20 @@ class Broker:
                 old = self._adapters.get(s.id)
                 adapters[s.id] = old if old is not None and old.service is s else build_adapter(s)
             self._adapters = adapters
-        for name, cfg in self.config.nodes.items():
-            if name not in self.nodes:
-                self.nodes[name] = NodeState(name=name, agent_url=cfg.agent_url, reachable=False)
-        for name in set(self.nodes) - set(self.config.nodes):
+        # A node whose agent URL changed (an operator edit) may be another machine: forget it like a removed one.
+        moved = {
+            n for n, cfg in self.config.nodes.items() if n in self.nodes and self.nodes[n].agent_url != cfg.agent_url
+        }
+        for name in [*(set(self.nodes) - set(self.config.nodes)), *moved]:
             del self.nodes[name]
             self._fingerprints.pop(name, None)
             self._crowded.pop(name, None)
             self._last_seen.pop(name, None)
             self._applied_seq.pop(name, None)
             self._forget_residents(name)
+        for name, cfg in self.config.nodes.items():
+            if name not in self.nodes:
+                self.nodes[name] = NodeState(name=name, agent_url=cfg.agent_url, reachable=False)
         return changed
 
     def _forget_residents(self, node: str) -> None:
