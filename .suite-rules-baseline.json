@@ -12,6 +12,8 @@
   "blocking-in-async",
   "compose-loopback",
   "cortex-copy",
+  "cortex-fs-copy",
+  "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",
   "handler-scans-all",

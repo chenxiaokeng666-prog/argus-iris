@@ -1,0 +1,105 @@
+"""The broker's generated caller token (ADR-0014): made once, kept private, never in place of one that is set."""
+
+from __future__ import annotations
+
+import os
+import stat
+
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from argus_iris.broker.caller_token import GENERATE_ENV, TOKEN_FILE, ensure_caller_token
+from argus_iris.broker.config import BrokerConfig
+from argus_iris.cli import app as cli
+from argus_iris.server.app import create_app
+
+NAME = "ARGUS_GPU_BROKER_TOKEN"
+CONFIG = {"nodes": {"gpu0": {"agent_url": "http://127.0.0.1:9110"}}}
+LEASE = {"tenant": "t", "target": "x", "vram_mb": 0}
+
+
+@pytest.fixture
+def standalone(tmp_path, monkeypatch):
+    """A standalone broker's environment: generation on, a state directory, and no token set. setenv (not delenv)
+    so the token the broker puts in the environment is removed again after the test."""
+    monkeypatch.setenv(GENERATE_ENV, "1")
+    monkeypatch.setenv("IRIS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv(NAME, "")
+    return tmp_path / TOKEN_FILE
+
+
+def config() -> BrokerConfig:
+    return BrokerConfig.model_validate(CONFIG)
+
+
+def test_a_standalone_broker_makes_its_token_once_and_keeps_it_private(standalone):
+    assert ensure_caller_token(config()) == "generated"
+    token = os.environ[NAME]
+    assert len(token) >= 40 and standalone.read_text().strip() == token
+    assert stat.S_IMODE(standalone.stat().st_mode) == 0o600
+
+    os.environ[NAME] = ""  # a restart: the environment is fresh, the file is not
+    assert ensure_caller_token(config()) == "read"
+    assert os.environ[NAME] == token
+
+
+def test_the_generated_token_opens_the_write_routes_and_health_says_so(standalone):
+    client = TestClient(create_app(config(), poll=False))
+    token = standalone.read_text().strip()
+    assert client.get("/health").json()["caller_token"] is True
+    assert client.post("/leases", json=LEASE).status_code == 401
+    assert client.post("/leases", json=LEASE, headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+
+def test_a_token_that_is_set_wins_and_nothing_is_written(standalone, monkeypatch):
+    monkeypatch.setenv(NAME, "from-the-env-file")
+    assert ensure_caller_token(config()) is None
+    assert os.environ[NAME] == "from-the-env-file" and not standalone.exists()
+
+
+def test_without_the_opt_in_nothing_is_generated_and_the_routes_stay_closed(standalone, monkeypatch):
+    monkeypatch.delenv(GENERATE_ENV)
+    client = TestClient(create_app(config(), poll=False))
+    assert not standalone.exists()
+    assert client.get("/health").json()["caller_token"] is False
+    assert client.post("/leases", json=LEASE).status_code == 403
+
+
+def test_without_a_state_directory_nothing_is_generated(standalone, monkeypatch):
+    monkeypatch.delenv("IRIS_STATE_DIR")
+    assert ensure_caller_token(config()) is None
+    assert os.environ[NAME] == ""
+
+
+@pytest.mark.parametrize(
+    ("mode", "content"),
+    [(0o644, "readable-by-others"), (0o600, ""), (0o600, "two words")],
+)
+def test_a_token_file_it_cannot_trust_is_refused(standalone, mode, content):
+    standalone.write_text(content)
+    standalone.chmod(mode)
+    assert ensure_caller_token(config()) is None
+    assert os.environ[NAME] == ""
+    assert standalone.read_text() == content  # refused, not replaced
+
+
+def test_a_symlinked_token_file_is_refused(standalone, tmp_path):
+    target = tmp_path / "elsewhere"
+    target.write_text("planted")
+    target.chmod(0o600)
+    standalone.symlink_to(target)
+    assert ensure_caller_token(config()) is None
+    assert os.environ[NAME] == ""
+
+
+def test_the_cli_prints_the_generated_token_and_says_when_there_is_none(standalone, monkeypatch, tmp_path):
+    cfg = tmp_path / "iris.yaml"
+    cfg.write_text("nodes:\n  gpu0:\n    agent_url: http://127.0.0.1:9110\n")
+    runner = CliRunner()
+    missing = runner.invoke(cli, ["token", "--config", str(cfg)])
+    assert missing.exit_code == 1 and "IRIS_GENERATE_CALLER_TOKEN=1" in missing.output
+
+    ensure_caller_token(config())
+    shown = runner.invoke(cli, ["token", "--config", str(cfg)])
+    assert shown.exit_code == 0 and shown.stdout.strip() == standalone.read_text().strip()
