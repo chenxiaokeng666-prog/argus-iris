@@ -50,6 +50,13 @@ def test_no_secret_is_passed_through_the_broker_environment() -> None:
     assert not [v for v in env.values() if "${" in str(v)], "the broker environment interpolates host variables"
 
 
+def test_the_standalone_broker_passes_no_secret_either() -> None:
+    compose = yaml.safe_load((ROOT / "deploy" / "standalone" / "compose.yaml").read_text())["services"]
+    for name, spec in compose.items():
+        leaked = [k for k in spec.get("environment") or {} if any(word in k.upper() for word in SECRET_WORDS)]
+        assert not leaked, f"standalone {name} puts {leaked} in the container environment"
+
+
 def test_the_broker_mounts_only_its_own_secrets_file() -> None:
     spec = _broker()
     env_file = spec["environment"]["ARGUS_ENV_FILE"]

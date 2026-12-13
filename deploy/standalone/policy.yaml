@@ -1,0 +1,9 @@
+# argus-iris residency policy for one machine. Report-only: no rule says `enforce: true`, so the dashboard shows what
+# iris would unload and when, and nothing is touched. The full reference is ../policy.example.yaml.
+timezone: UTC
+
+residents:                                  # first matching rule wins; fnmatch patterns
+  - match: { node: gpu0, ollama: "*" }      # every Ollama model on this GPU
+    idle_kill: 15m                          # unload after 15 minutes idle
+  - match: { resident: "gpu0/comfyui" }
+    idle_kill: 30m                          # ComfyUI frees its models after 30 minutes idle
