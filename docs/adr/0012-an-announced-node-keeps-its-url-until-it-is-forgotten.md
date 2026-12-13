@@ -46,7 +46,10 @@ index. Only `DELETE /nodes/{name}`, with the caller token, frees the name.
 
 - Good: an agent token alone can no longer redirect a node's services or its tenants' admin tokens.
 - Bad: a host whose address really changed (a DHCP lease, a re-IP) stays lapsed until an operator runs
-  `DELETE /nodes/{name}`. Its services get no admin token meanwhile, so it fails closed.
+  `DELETE /nodes/{name}`. Its services get no admin token meanwhile, so it fails closed. An agent that relies on its
+  caller address (no `IRIS_AGENT_URL`) is the likeliest case, and the broker shows the node only as `lapsed`.
+- Bad: that `DELETE` needs the caller token (`ARGUS_GPU_BROKER_TOKEN` by default). A broker without one answers 403,
+  so the node can only be freed by stopping the broker and removing it from `registrations.json` in the state directory.
 
 ## When to revisit
 
