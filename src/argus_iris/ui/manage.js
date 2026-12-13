@@ -56,6 +56,7 @@ function acceptPastedUrl(form, pathField) {
       host.value = u.host;
       if (u.port) form.elements.port.value = u.port;
       if (pathField && u.path && u.path !== "/") form.elements[pathField].value = u.path;
+      form.dataset.base = pathField ? "" : basePath(u); // a pasted URL replaces the path an edited entry had
       host.dispatchEvent(new Event("input", { bubbles: true }));
     } catch { /* not a URL after all: native validation says so */ }
   });
