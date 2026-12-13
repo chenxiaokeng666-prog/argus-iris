@@ -42,6 +42,17 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - The local `models.utcnow()` is gone: iris uses argus-cortex's `utc_now()`, the same aware-UTC `datetime` (#86).
 - An announced node whose agent has not renewed within `registration_ttl_s` is lapsed: its registered services get no
   tenant admin token until the agent announces again. `/registry` nodes carry `lapsed`.
+- **Breaking for brokers without `ARGUS_GPU_BROKER_TOKEN`.** The lease routes (`POST /leases`, heartbeat, release)
+  and `POST`/`DELETE /tenants` need the caller token and answer 403 while it is unset on the broker; before, they were
+  open to anyone who reached :8120 (ADR-0013, pack `pack-argus-iris-b306dbd513`). Set the token on the broker and on
+  every caller (`ARGUS_GPU_BROKER_TOKEN`). cortex's client raises `BrokerError` on the 403 instead of falling back.
+  The report-only staging broker, which holds no tokens, now refuses leases and registrations too.
+- **Operators:** an announced node keeps its agent URL even once it has lapsed (ADR-0012, pack
+  `pack-argus-iris-d6b1359fff`). An announcement at another URL is a 409 until `DELETE /nodes/{name}` (caller token)
+  forgets the node. Before, any host holding the shared agent token could take over a lapsed node's name, and with it
+  the node's services and their tenants' admin tokens. A host whose address really changed needs that `DELETE` first.
+- CI runs argus-ci's suite rules (`suite-rules.yml` at v1.1.0). The 7 violations already on `dev` are in
+  `.suite-rules-baseline.json`, which may only shrink.
 - The image pins `python:3.11-slim` and uv (0.13.9) by digest (`PYTHON_IMAGE`, `UV_IMAGE` build args), and the
   workflows pin every third-party action to a commit SHA. CI's `dh-shared` job runs the vendored checker only if its
   sha256 matches `DH_SHARED_CHECKER_SHA256` in `ci.yml`; nothing fetched at run time is executed.
@@ -56,6 +67,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- Admission's eviction bookkeeping: a plan cut short (its lease left the queue, or the task was cancelled) no longer
+  counts residents it never reached as confirmed evictions; an evict callback that raises no longer leaves its lease
+  skipped by every pass until it expires; and a resume of a queued lease drops that lease's eviction plan. Packs
+  `pack-argus-iris-12f516825e`, `pack-argus-iris-8537bcf162`, `pack-argus-iris-d4bda3475c`.
+- A forgotten node's residents leave no peaks, residuals, over-`warm_mb` warnings or pending rewarms behind, so a host
+  announced again under that name starts from a clean ledger (pack `pack-argus-iris-466b26b7ce`).
 - A lease for a model that is being evicted for a queued lease is no longer admitted as if the model were loaded: its
   weights count towards what it needs until the eviction ends, so it waits behind that lease instead of taking the
   memory being freed for it. Found in review of the lease lifecycle model (#111).

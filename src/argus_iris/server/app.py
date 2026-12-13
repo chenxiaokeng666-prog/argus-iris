@@ -2,10 +2,9 @@
 
 Serve with ``argus-iris serve`` or ``uvicorn --factory argus_iris.server.app:create_app``. The lease routes are
 DESIGN.md's "API (v1)" with argus-cortex's wire models; admission is :mod:`argus_iris.broker.leases`' (``observe``
-or ``enforce``). Every write passes the shared WriteGuard. The lease routes take
-``Authorization: Bearer $ARGUS_GPU_BROKER_TOKEN`` when the broker has that token set, and are open when it does not;
-manual actions (warm, evict) are disabled until it is set. Test the lease routes with argus-cortex's own
-``BrokerCoordinator`` over ``httpx.ASGITransport``.
+or ``enforce``). Every write passes the shared WriteGuard and needs ``Authorization: Bearer $ARGUS_GPU_BROKER_TOKEN``
+(``check_caller``); with that token unset the broker refuses them (ADR-0013). Test the lease routes with argus-cortex's
+own ``BrokerCoordinator`` over ``httpx.ASGITransport``.
 
 ``/health`` is argus-cortex's ``install_health``: ``ServiceHealth`` plus the broker's own fields through ``extra`` (the
 agent's is the same). Add a field there, never rename one.
@@ -22,6 +21,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import structlog
+from argus_cortex.auth import check_bearer
 from argus_cortex.gpu_wire import (
     LEASE_VERSION,
     RESIDENT_VERSION,
@@ -288,14 +288,14 @@ def create_app(
     async def metrics() -> Response:
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
-    def check_caller(authorization: str | None, *, required: bool) -> None:
+    def check_caller(authorization: str | None) -> None:
+        """Every route that changes something needs the caller token, and is closed while it is unset (ADR-0013).
+        Closed is a 403, not cortex bearer()'s 503: cortex's client reads a 5xx as "broker down" and runs the work
+        through its fallback, where a 4xx surfaces the misconfiguration to the caller."""
         token = os.environ.get(config.caller_token_env, "")
         if not token:
-            if required:
-                raise HTTPException(403, f"manual actions are disabled: {config.caller_token_env} is not set")
-            return
-        scheme, _, presented = (authorization or "").partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(presented.encode(), token.encode()):
+            raise HTTPException(403, f"this route is closed: {config.caller_token_env} is not set on the broker")
+        if not check_bearer(authorization, token):
             raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
 
     def refuse_report_only() -> None:
@@ -308,7 +308,7 @@ def create_app(
     ) -> WarmResult:
         """Bring a service back: start its container through the agent if it is down, then call its warm_path.
         Refused with 409 while the node cannot admit what the service takes warm, unless ``force``."""
-        check_caller(authorization, required=True)
+        check_caller(authorization)
         refuse_report_only()
         try:
             return await warm_service(broker, service_id, force=force)
@@ -321,7 +321,7 @@ def create_app(
     ) -> EvictResult:
         """Free a resident's VRAM through its adapter: ``evict`` moves it to the CPU where the service can, ``unload``
         drops it, ``auto`` prefers evict. Refused with 409 while it is busy. Waits to see the memory come back."""
-        check_caller(authorization, required=True)
+        check_caller(authorization)
         refuse_report_only()
         try:
             return await evict_resident(broker, resident_id, mode=mode, reason="manual")
@@ -344,7 +344,7 @@ def create_app(
     ) -> dict:
         """Register (or renew) a tenant's manifest. Its residents become services once an agent reports their
         containers; ``X-Argus-Admin-Token`` is what iris sends to those services' admin routes (``admin_auth``)."""
-        check_caller(authorization, required=False)
+        check_caller(authorization)
         changed = leases.register(manifest)
         registered = broker.registry.register(manifest, token=x_argus_admin_token, container_id=x_argus_container_id)
         if registered:
@@ -368,7 +368,7 @@ def create_app(
         their containers exist, since iris may be the one that stopped them. ``purge=true`` (the dashboard's Forget)
         drops the registration, its services and its manifest at once; a client still running registers again on
         its next renewal."""
-        check_caller(authorization, required=False)
+        check_caller(authorization)
         known = broker.registry.forget(tenant, purge=purge, container_id=x_argus_container_id)
         if purge:
             known = leases.tenants.pop(tenant, None) is not None or known
@@ -405,9 +405,8 @@ def create_app(
     @app.get("/directory/{peer}", response_model=PeerLookup)
     async def lookup_peer(peer: str, authorization: str | None = Header(default=None)) -> PeerLookup:
         """Where to reach *peer*, best first (argus-cortex#207). This decides where a caller sends its work (a
-        moderation check, say), so it answers only when the broker has a caller token, and only to a caller that
-        presents it: with no token, POST /tenants is open to the LAN."""
-        check_caller(authorization, required=True)
+        moderation check, say), so it answers only to a caller that presents the caller token."""
+        check_caller(authorization)
         found = broker.directory.lookup(peer)
         if found is None or not found.urls:  # a name no peer can have is "not found" too, as cortex's client reads it
             raise HTTPException(404, f"no reachable peer {peer!r}")
@@ -418,7 +417,7 @@ def create_app(
         body: NodeAnnouncement, request: Request, authorization: str | None = Header(default=None)
     ) -> dict:
         """An agent announces its node. Authenticated with the agent token, so only an agent that already holds the
-        secret the broker sends to agents can add one. 409 when the name is held by a live agent at another URL."""
+        secret the broker sends to agents can add one. 409 when the name is held at another URL, lapsed or not."""
         token = os.environ.get(config.agent_token_env, "")
         if not token:
             raise HTTPException(403, f"node announcements are disabled: {config.agent_token_env} is not set")
@@ -444,7 +443,7 @@ def create_app(
     @app.delete("/nodes/{name}")
     async def forget_node(name: str, authorization: str | None = Header(default=None)) -> dict:
         """Forget an announced node (a host taken out of service). Configured nodes stay: edit the config file."""
-        check_caller(authorization, required=True)
+        check_caller(authorization)
         if name in broker.registry.configured_nodes:
             raise HTTPException(409, f"node {name!r} is in the config file")
         if not broker.registry.forget_node(name):
@@ -458,7 +457,7 @@ def create_app(
 
     @app.post("/leases", response_model=LeaseStatus)
     async def request_lease(req: LeaseRequest, authorization: str | None = Header(default=None)) -> LeaseStatus:
-        check_caller(authorization, required=False)
+        check_caller(authorization)
         try:
             rec = leases.request(req)
         except LeaseConflict as exc:
@@ -488,7 +487,7 @@ def create_app(
     async def heartbeat(
         lease_id: str, body: Heartbeat | None = None, authorization: str | None = Header(default=None)
     ) -> HeartbeatReply:
-        check_caller(authorization, required=False)
+        check_caller(authorization)
         reply = leases.heartbeat(lease_id, body or Heartbeat())
         if reply is None:
             raise HTTPException(404, f"no live lease {lease_id!r}: re-attach with resume")
@@ -498,7 +497,7 @@ def create_app(
     async def release(
         lease_id: str, body: LeaseRelease | None = None, authorization: str | None = Header(default=None)
     ) -> LeaseStatus:
-        check_caller(authorization, required=False)
+        check_caller(authorization)
         rec = leases.release(lease_id, body or LeaseRelease())
         if rec is None:
             raise HTTPException(404, f"no lease {lease_id!r}")
