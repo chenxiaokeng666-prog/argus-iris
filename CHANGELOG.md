@@ -4,6 +4,16 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Fixed
+
+- `deploy-broker.sh` writes `IRIS_OPERATOR_TOKEN` to `broker.env` with the other tokens, so a fleet deployed with it
+  gets a working Manage tab (#149). Run with no token at all, it leaves `broker.env` as it is instead of emptying it.
+
+### Changed
+
+- Octopus Deploy is optional: [docs/operating.md](docs/operating.md#deploying-a-fleet-by-hand) shows the same deploy
+  scripts run by hand.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

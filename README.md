@@ -143,7 +143,7 @@ agent holds the Docker socket.
 
 - [DESIGN.md](https://github.com/smk762/argus-iris/blob/dev/DESIGN.md): the problem, admission, scheduling and eviction, and what is built or still planned.
 - [docs/operating.md](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md): deployment, adding services and GPU hosts, leases, the service directory.
-- [.octopus/](https://github.com/smk762/argus-iris/blob/dev/.octopus/README.md): deploying with Octopus Deploy, staging first, with runbooks. The write-up: [Moving a GPU broker from hand-run compose to Octopus Deploy](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/).
+- [.octopus/](https://github.com/smk762/argus-iris/blob/dev/.octopus/README.md): optional, deploying a fleet with Octopus Deploy, staging first, with runbooks. The same scripts [run by hand](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#deploying-a-fleet-by-hand). The write-up: [Moving a GPU broker from hand-run compose to Octopus Deploy](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/).
 - [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md): what each port can do, and how it is guarded.
 
 ## Develop

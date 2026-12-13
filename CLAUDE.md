@@ -43,8 +43,9 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   `sync-shared.mjs --check` only if its sha256 matches `DH_SHARED_CHECKER_SHA256` in ci.yml, so a re-sync updates
   that too. Colours come from `--dh-*` tokens only.
 - `cli.py` — `argus-iris` (`serve`, `agent`, `check`, `token`, `version`).
-- `.octopus/` — Octopus Deploy (#65): `scripts/` and `runbooks/` read plain env only (the step's inline prelude
-  exports them), `terraform/` (the Octopus space), `project/` (Config as Code OCL, written by Octopus).
+- `.octopus/` — Octopus Deploy (#65), optional: iris must never need it. `scripts/` and `runbooks/` read plain env
+  only, so they run by hand too (the step's inline prelude exports them), `terraform/` (the Octopus space), `project/`
+  (Config as Code OCL, written by Octopus).
   `argus-iris check` validates config and policy and lists what needs approval; `IRIS_REPORT_ONLY`
   (`config.report_only`) unenforces every rule, forces observe and refuses manual warm/evict (403), for the staging
   broker (`deploy/broker.staging.compose.yaml`).

@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-TOKENS = ("ARGUS_GPU_BROKER_TOKEN", "IRIS_AGENT_TOKEN", "ARGUS_ADMIN_TOKEN", "RAG_CHAT_API_KEY")
+TOKENS = ("ARGUS_GPU_BROKER_TOKEN", "IRIS_OPERATOR_TOKEN", "IRIS_AGENT_TOKEN", "ARGUS_ADMIN_TOKEN", "RAG_CHAT_API_KEY")
 SECRET_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD")
 
 
@@ -146,3 +146,21 @@ def test_a_changed_token_recreates_the_broker_and_an_unchanged_one_does_not(depl
     # Only the token changed: the broker read the old one at start, so it must restart.
     assert "--force-recreate" in run(ARGUS_GPU_BROKER_TOKEN="two")
     assert env_file.read_text() == "ARGUS_GPU_BROKER_TOKEN=two\n"
+
+
+def test_deploy_writes_the_operator_token_too(deploy) -> None:
+    run, env_file = deploy
+    calls = run(ARGUS_GPU_BROKER_TOKEN="caller-secret", IRIS_OPERATOR_TOKEN="operator-secret")
+
+    assert env_file.read_text() == "ARGUS_GPU_BROKER_TOKEN=caller-secret\nIRIS_OPERATOR_TOKEN=operator-secret\n"
+    assert "operator-secret" not in calls
+
+
+def test_a_deploy_given_no_token_leaves_broker_env_alone(deploy) -> None:
+    """By hand, without Octopus, the tokens may already be in the file: running without them must not empty it."""
+    run, env_file = deploy
+    run(ARGUS_GPU_BROKER_TOKEN="one")
+    calls = run()
+
+    assert env_file.read_text() == "ARGUS_GPU_BROKER_TOKEN=one\n"
+    assert "--force-recreate" not in calls
