@@ -119,7 +119,10 @@ def _checker_step_problems(job: dict) -> list[str]:
     """Why *job* might run a checker the pinned hash did not verify. Empty when the step that runs ``node "$checker"``
     sets ``checker`` to the vendored file, verifies that file against ``DH_SHARED_CHECKER_SHA256`` first, and nothing
     lets a mismatch through: no condition on the step, no ``continue-on-error``, a shell that stops on the first error
-    (GitHub's default ``bash -e``), and no ``set +e`` or ``||`` anywhere in it."""
+    (GitHub's default ``bash -e``), and no ``set +e`` or ``||`` anywhere in it. The job must not continue on error
+    either: that makes the whole job, mismatch included, non-blocking."""
+    if job.get("continue-on-error") not in (None, False):
+        return ["the job has continue-on-error"]
     steps = [s for s in job.get("steps", []) if 'node "$checker"' in s.get("run", "")]
     if len(steps) != 1:
         return [f"{len(steps)} steps run the checker, expected one"]
@@ -173,6 +176,7 @@ def test_every_way_round_the_checker_pin_is_caught() -> None:
         "|| true on a continued line": good["run"].replace(check, check + " \\\n  || true"),
         "|| :": good["run"].replace(check, check + " || :"),
         "|| exit 0": good["run"].replace(check, check + " || exit 0"),
+        "|| echo": good["run"].replace(check, check + " || echo mismatch"),
         "&& hides the failure from errexit": good["run"].replace(check, check + " && true"),
         "another file is checked": good["run"].replace('$checker" |', 'other.mjs" |'),
         "checker points elsewhere": good["run"].replace(f"checker={CHECKER}", "checker=/tmp/x.mjs"),
@@ -190,6 +194,7 @@ def test_every_way_round_the_checker_pin_is_caught() -> None:
     }.items():
         assert _checker_step_problems({"steps": [good | extra]}), why
     assert _checker_step_problems({"steps": [good, good]}), "two steps run the checker"
+    assert _checker_step_problems({"continue-on-error": True, "steps": [good]}), "job-level continue-on-error"
 
 
 def test_only_the_publish_jobs_can_mint_an_oidc_token() -> None:
