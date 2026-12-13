@@ -25,6 +25,8 @@ def test_dashboard_is_served() -> None:
         for asset in (
             "app.js",
             "app.css",
+            "manage.js",
+            "manage.css",
             "vendor/dh/dh-tokens.css",
             "vendor/dh/dh-theme.js",
             "brand/icon.svg",
