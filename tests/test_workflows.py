@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,7 +60,8 @@ def _keeps_credentials(step: dict) -> bool:
 
 def _minting(workflow: dict) -> set[str]:
     """Where *workflow* grants ``id-token: write``: ``workflow`` (every job that declares nothing inherits it) and
-    the jobs that declare it. ``write-all`` grants it too, and is a string that a key lookup would not see."""
+    ``jobs.<name>`` for each job that declares it, so a job named ``workflow`` cannot overwrite the workflow's entry.
+    ``write-all`` grants it too, and is a string that a key lookup would not see."""
 
     def mints(perms: object) -> bool:
         if perms is None:
@@ -70,7 +71,7 @@ def _minting(workflow: dict) -> set[str]:
         return perms != "read-all"  # write-all, or anything this test does not know: assume it mints
 
     declared = {"workflow": workflow.get("permissions", "write-all")}  # no block at all is the repository default
-    declared |= {name: job["permissions"] for name, job in workflow["jobs"].items() if "permissions" in job}
+    declared |= {f"jobs.{name}": job["permissions"] for name, job in workflow["jobs"].items() if "permissions" in job}
     return {where for where, perms in declared.items() if mints(perms)}
 
 
@@ -109,92 +110,120 @@ def test_a_checkout_in_any_job_is_found_and_must_drop_its_credentials() -> None:
     assert not _keeps_credentials(kept | {"with": {"persist-credentials": "False"}})
 
 
+CHECKER = "src/argus_iris/ui/vendor/dh/sync-shared.mjs"
+# The one checksum line the step may run: the pinned hash of the vendored checker, nothing chained after it.
+CHECKSUM = re.compile(r'echo "\$DH_SHARED_CHECKER_SHA256  \$checker" \| sha256sum --check( --strict)? -')
+
+
+def _checker_step_problems(job: dict) -> list[str]:
+    """Why *job* might run a checker the pinned hash did not verify. Empty when the step that runs ``node "$checker"``
+    sets ``checker`` to the vendored file, verifies that file against ``DH_SHARED_CHECKER_SHA256`` first, and nothing
+    lets a mismatch through: no condition on the step, no ``continue-on-error``, a shell that stops on the first error
+    (GitHub's default ``bash -e``), and no ``set +e`` or ``||`` anywhere in it. The job must not continue on error
+    either: that makes the whole job, mismatch included, non-blocking."""
+    if job.get("continue-on-error") not in (None, False):
+        return ["the job has continue-on-error"]
+    steps = [s for s in job.get("steps", []) if 'node "$checker"' in s.get("run", "")]
+    if len(steps) != 1:
+        return [f"{len(steps)} steps run the checker, expected one"]
+    step = steps[0]
+    problems = []
+    if step.get("if", True) not in (True, "true", "${{ true }}"):
+        problems.append(f"the step is conditional: if: {step['if']}")
+    if step.get("continue-on-error") not in (None, False):
+        problems.append("continue-on-error")
+    if step.get("shell", "bash") != "bash":
+        problems.append(f"shell {step['shell']!r}: GitHub's bash is the one run with -e")
+    joined = re.sub(r"\\\n\s*", " ", step["run"])  # a backslash continuation is one command
+    lines = [ln.strip() for ln in joined.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if any(re.search(r"\bset\s+(\+e|\+o\s+errexit)", ln) for ln in lines):
+        problems.append("set +e turns errexit off")
+    if any("||" in ln for ln in lines):
+        problems.append("|| lets a failure through")
+    assigns = [i for i, ln in enumerate(lines) if re.match(r"(export\s+)?checker=", ln)]
+    checks = [i for i, ln in enumerate(lines) if "sha256sum" in ln]
+    runs = [i for i, ln in enumerate(lines) if 'node "$checker"' in ln]
+    if [lines[i] for i in assigns] != [f"checker={CHECKER}"]:
+        problems.append(f"checker is not set once, to {CHECKER}")
+    if len(checks) != 1 or not CHECKSUM.fullmatch(lines[checks[0]]):
+        problems.append("the checksum line is not the pinned check of $checker")
+    if not (assigns and checks and runs and assigns[0] < checks[0] < runs[0]):
+        problems.append("the checker must be set, then verified, then run")
+    return problems
+
+
 def test_dh_shared_runs_only_the_pinned_vendored_checker() -> None:
     job = _load(WORKFLOWS / "ci.yml")["jobs"]["dh-shared"]
     run = _runs(job)
     assert "curl" not in run and "wget" not in run, "the checker must not be fetched at run time"
-    checker = ROOT / "src/argus_iris/ui/vendor/dh/sync-shared.mjs"
     pinned = job["env"]["DH_SHARED_CHECKER_SHA256"]
-    assert hashlib.sha256(checker.read_bytes()).hexdigest() == pinned, "re-sync: update DH_SHARED_CHECKER_SHA256"
-    assert run.index("sha256sum --check") < run.index('node "$checker"')
-    assert _fails_open(job, "sha256sum --check") == []
+    assert hashlib.sha256((ROOT / CHECKER).read_bytes()).hexdigest() == pinned, (
+        "re-sync: update DH_SHARED_CHECKER_SHA256"
+    )
+    assert _checker_step_problems(job) == []
 
 
-def _logical_lines(script: str) -> list[str]:
-    """*script*'s commands, one per line: backslash continuations joined, blank and comment lines dropped."""
-    joined = script.replace("\\\n", " ")
-    return [ln.strip() for ln in joined.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-
-
-def _fails_open(job: dict, check: str) -> list[str]:
-    """Why a failing *check* in *job* would not fail the job: an empty list when it does. The default shell on
-    ubuntu runners is ``bash -e``, so a failing command stops the step unless something here lets it through."""
-    if job.get("continue-on-error") not in (None, False):
-        return ["job continue-on-error"]
-    steps = [s for s in job.get("steps", []) if check in s.get("run", "")]
-    if not steps:
-        return [f"no step runs {check!r}"]
-    step = steps[0]
-    reasons = []
-    if step.get("continue-on-error") not in (None, False):
-        reasons.append("step continue-on-error")
-    if step.get("shell") not in (None, "bash"):  # a shell of its own may drop -e
-        reasons.append(f"shell {step['shell']!r}")
-    lines = _logical_lines(step["run"])
-    at = next(i for i, ln in enumerate(lines) if check in ln)
-    if any("set +e" in ln or "set +o errexit" in ln for ln in lines[:at]):
-        reasons.append("errexit turned off before the check")
-    _, _, after = lines[at].partition(check)
-    if "||" in after:  # || true, || :, || exit 0, || echo …: the command's failure is handled, so -e never fires
-        reasons.append(f"handled after the check: {after.strip()!r}")
-    return reasons
-
-
-CHECK = 'echo "$SUM  $f" | sha256sum --check --strict -'
-
-
-@pytest.mark.parametrize(
-    ("job", "reason"),
-    [
-        ({"steps": [{"run": f"f=x\n{CHECK}\nnode $f"}]}, None),
-        ({"steps": [{"run": f"f=x\n{CHECK}"}]}, None),  # the check as the step's last line
-        ({"steps": [{"run": f"f=x\n{CHECK}"}, {"run": "node x"}]}, None),
-        ({"continue-on-error": True, "steps": [{"run": CHECK}]}, "job continue-on-error"),
-        ({"steps": [{"run": CHECK, "continue-on-error": True}]}, "step continue-on-error"),
-        ({"steps": [{"run": CHECK, "shell": "bash {0}"}]}, "shell"),
-        ({"steps": [{"run": f"set +e\n{CHECK}"}]}, "errexit"),
-        ({"steps": [{"run": f"{CHECK} || true"}]}, "handled"),
-        ({"steps": [{"run": f"{CHECK} || :"}]}, "handled"),
-        ({"steps": [{"run": f"{CHECK} || exit 0"}]}, "handled"),
-        ({"steps": [{"run": f"{CHECK} || echo mismatch"}]}, "handled"),
-        ({"steps": [{"run": f"{CHECK} \\\n  || true\nnode x"}]}, "handled"),
-    ],
-)
-def test_fails_open_sees_every_bypass(job: dict, reason: str | None) -> None:
-    found = _fails_open(job, "sha256sum --check")
-    if reason is None:
-        assert found == []
-    else:
-        assert any(reason in r for r in found), found
+def test_every_way_round_the_checker_pin_is_caught() -> None:
+    good = {
+        "run": f'checker={CHECKER}\necho "$DH_SHARED_CHECKER_SHA256  $checker" | sha256sum --check --strict -\n'
+        'node "$checker" --check .\n'
+    }
+    assert _checker_step_problems({"steps": [good]}) == []
+    check = 'echo "$DH_SHARED_CHECKER_SHA256  $checker" | sha256sum --check --strict -'
+    bad_runs = {
+        "set +e after the check": good["run"].replace("node", "set +e\nnode"),
+        "set +o errexit": "set +o errexit\n" + good["run"],
+        "|| true on a continued line": good["run"].replace(check, check + " \\\n  || true"),
+        "|| :": good["run"].replace(check, check + " || :"),
+        "|| exit 0": good["run"].replace(check, check + " || exit 0"),
+        "|| echo": good["run"].replace(check, check + " || echo mismatch"),
+        "&& hides the failure from errexit": good["run"].replace(check, check + " && true"),
+        "another file is checked": good["run"].replace('$checker" |', 'other.mjs" |'),
+        "checker points elsewhere": good["run"].replace(f"checker={CHECKER}", "checker=/tmp/x.mjs"),
+        "checker reassigned after the check": good["run"].replace("node", "checker=/tmp/x.mjs\nnode"),
+        "run before it is verified": f'checker={CHECKER}\nnode "$checker"\n{check}\n',
+        "no check at all": f'checker={CHECKER}\nnode "$checker"\n',
+    }
+    for why, run in bad_runs.items():
+        assert _checker_step_problems({"steps": [{"run": run}]}), why
+    for why, extra in {
+        "if: always()": {"if": "${{ always() }}"},
+        "if: false": {"if": False},
+        "continue-on-error": {"continue-on-error": True},
+        "sh has no errexit by default": {"shell": "sh"},
+    }.items():
+        assert _checker_step_problems({"steps": [good | extra]}), why
+    assert _checker_step_problems({"steps": [good, good]}), "two steps run the checker"
+    assert _checker_step_problems({"continue-on-error": True, "steps": [good]}), "job-level continue-on-error"
 
 
 def test_only_the_publish_jobs_can_mint_an_oidc_token() -> None:
     release = _load(WORKFLOWS / "release.yml")
-    assert _minting(release) == {"publish-testpypi", "publish-pypi"}
+    assert _minting(release) == {"jobs.publish-testpypi", "jobs.publish-pypi"}
 
 
 def test_write_all_counts_as_minting_wherever_it_is_declared() -> None:
     jobs = {"build": {}, "publish": {"permissions": {"contents": "read", "id-token": "write"}}}
-    assert _minting({"permissions": {"contents": "read"}, "jobs": jobs}) == {"publish"}
-    assert _minting({"permissions": "read-all", "jobs": jobs}) == {"publish"}
-    assert _minting({"permissions": "write-all", "jobs": jobs}) == {"workflow", "publish"}
-    assert _minting({"jobs": jobs}) == {"workflow", "publish"}
-    assert _minting({"permissions": {"id-token": "write"}, "jobs": jobs}) == {"workflow", "publish"}
-    assert _minting({"permissions": {}, "jobs": jobs | {"build": {"permissions": "write-all"}}}) == {"build", "publish"}
-    assert _minting({"permissions": {"id-token": "read"}, "jobs": jobs}) == {"publish"}
-    assert _minting({"permissions": {"contents": "read"}, "jobs": jobs | {"build": {"permissions": None}}}) == {
-        "publish"
+    assert _minting({"permissions": {"contents": "read"}, "jobs": jobs}) == {"jobs.publish"}
+    assert _minting({"permissions": "read-all", "jobs": jobs}) == {"jobs.publish"}
+    assert _minting({"permissions": "write-all", "jobs": jobs}) == {"workflow", "jobs.publish"}
+    assert _minting({"jobs": jobs}) == {"workflow", "jobs.publish"}
+    assert _minting({"permissions": {"id-token": "write"}, "jobs": jobs}) == {"workflow", "jobs.publish"}
+    assert _minting({"permissions": {}, "jobs": jobs | {"build": {"permissions": "write-all"}}}) == {
+        "jobs.build",
+        "jobs.publish",
     }
+    assert _minting({"permissions": {"id-token": "read"}, "jobs": jobs}) == {"jobs.publish"}
+    assert _minting({"permissions": {"contents": "read"}, "jobs": jobs | {"build": {"permissions": None}}}) == {
+        "jobs.publish"
+    }
+
+
+def test_a_job_named_workflow_does_not_hide_the_workflow_grant() -> None:
+    jobs = {"workflow": {"permissions": {"contents": "read"}}, "publish": {}}
+    assert _minting({"permissions": {"id-token": "write"}, "jobs": jobs}) == {"workflow"}
+    jobs["workflow"] = {"permissions": {"id-token": "write"}}
+    assert _minting({"permissions": {"contents": "read"}, "jobs": jobs}) == {"jobs.workflow"}
 
 
 def test_a_pre_release_never_moves_latest() -> None:

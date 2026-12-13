@@ -637,10 +637,75 @@ async def test_an_eviction_that_crashes_is_reported_failed_with_the_rest_of_its_
 
     monkeypatch.setattr(actions, "evict_resident", evict_resident)
     broker = Broker(config(), client=httpx.AsyncClient())
-    done: list[tuple[str, list[str]]] = []
-    monkeypatch.setattr(broker.leases, "evictions_done", lambda lid, failed: done.append((lid, list(failed))))
+    done: list[tuple[str, list[str], list[str]]] = []
+    monkeypatch.setattr(
+        broker.leases, "evictions_done", lambda lid, failed, confirmed: done.append((lid, list(failed), confirmed))
+    )
     broker.leases.leases["L1"] = type("Queued", (), {"state": "queued"})()
     plan = ["rtx4060/xtts", "rtx4060/ollama-rtx4060/qwen3:8b"]
     await broker._evict_for("L1", plan)
-    assert done == [("L1", plan)]
+    assert done == [("L1", plan, [])]
     await broker.client.aclose()
+
+
+async def test_an_eviction_plan_cut_short_counts_only_what_it_confirmed(monkeypatch):
+    """A plan stops when its lease leaves the queue (or its task is cancelled): what it never reached was not
+    evicted, and must not count as a confirmed eviction."""
+    from argus_iris.broker import actions  # noqa: PLC0415
+
+    broker = Broker(config(), client=httpx.AsyncClient())
+    lease = type("Queued", (), {"state": "queued"})()
+
+    async def evict_resident(broker, rid, **kw):
+        lease.state = "released"  # the caller gave up while the first eviction ran
+        return actions.EvictResult(
+            resident=rid, node="rtx4060", service="xtts", action="unload", route="/x", before_mb=2000, confirmed=True
+        )
+
+    monkeypatch.setattr(actions, "evict_resident", evict_resident)
+    monkeypatch.setattr(broker.leases, "_serve_queue", lambda now: None)
+    plan = ["rtx4060/xtts", "rtx4060/ollama-rtx4060/qwen3:8b"]
+    broker.leases.leases["L1"] = lease
+    broker.leases._evicting["L1"] = set(plan)
+    await broker._evict_for("L1", plan)
+    assert dict(broker.leases.evictions) == {("rtx4060", "confirmed"): 1}
+    assert broker.leases._evicting == {}
+    await broker.client.aclose()
+
+
+def test_an_evict_callback_that_raises_does_not_block_the_lease():
+    """Nothing calls evictions_done for a plan that never started: left in _evicting, the lease would be skipped by
+    every pass, and its residents kept out of every other plan, until it expired."""
+    w = World()
+    calls: list[list[str]] = []
+
+    def evict(lid: str, ids: list[str]) -> None:
+        calls.append(ids)
+        if len(calls) == 1:
+            raise RuntimeError("no running event loop")
+        w.evicted.append((lid, ids))
+
+    w.book._evict = evict
+    w.nodes["rtx4060"] = node("rtx4060", 1000, [res("rtx4060", "ollama-rtx4060", 3000, model="old:7b", idle=900)])
+    w.nodes["gtx1070"] = node("gtx1070", 0)
+    rec = w.ask(target="ollama:qwen3:8b", vram_mb=4000)
+    assert rec.state == "queued" and w.book._evicting == {}
+    assert "could not start" in (rec.reason or "")
+    w.book.tick()  # planned again on the next pass
+    assert w.evicted == [(rec.lease_id, ["rtx4060/ollama-rtx4060/old:7b"])]
+    assert w.book._evicting == {rec.lease_id: {"rtx4060/ollama-rtx4060/old:7b"}}
+
+
+def test_resuming_a_lease_mid_eviction_drops_its_plan():
+    """A resume grants at once (the work is running): the eviction planned for the queued record is no longer for
+    anybody, and its residents must not stay out of other leases' reach until the eviction task ends."""
+    w = World()
+    w.nodes["rtx4060"] = node("rtx4060", 1000, [res("rtx4060", "ollama-rtx4060", 3000, model="old:7b", idle=900)])
+    w.nodes["gtx1070"] = node("gtx1070", 0)
+    rec = w.ask(target="ollama:qwen3:8b", vram_mb=4000)
+    assert rec.lease_id in w.book._evicting
+    back = w.ask(target="ollama:qwen3:8b", vram_mb=4000, resume=rec.lease_id)
+    assert back.state == "granted"
+    assert w.book._evicting == {} and w.book._leaving() == set()
+    w.book.evictions_done(rec.lease_id, failed=[], confirmed=["rtx4060/ollama-rtx4060/old:7b"])  # the task ends
+    assert dict(w.book.evictions) == {("rtx4060", "confirmed"): 1}

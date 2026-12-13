@@ -587,6 +587,30 @@ async def test_a_forgotten_nodes_state_is_not_inherited() -> None:
     assert "gtx1070" not in broker._crowded and "gtx1070" not in broker._last_seen
 
 
+async def test_a_forgotten_nodes_residents_leave_no_ledger_behind() -> None:
+    """A host announced again under a forgotten name may be another machine: the old one's peaks must not judge its
+    room, an old warning must not stay silenced, and residency must not rewarm a stop it never made."""
+    broker = Broker(
+        BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agents))
+    )
+    broker.registry.announce("gtx1070", "http://192.0.2.12:9110")
+    broker.registry.register(ECHO, token="echo-admin")
+    broker.registry.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    broker.reconcile()
+    assert any(s.id == "xtts" and s.node == "gtx1070" for s in broker.config.services)
+    broker.peaks |= {"gtx1070/xtts": 7000, "rtx3090/echo-xtts": 2000}
+    broker.residuals |= {"gtx1070/ollama/qwen3:8b": 300, "rtx3090/echo-xtts": 200}
+    broker._over_warm |= {"gtx1070/xtts", "rtx3090/echo-xtts"}
+    broker.stopped |= {"xtts": "L1", "echo-xtts": "L2"}
+
+    broker.registry.forget_node("gtx1070")
+    broker.reconcile()
+    assert broker.peaks == {"rtx3090/echo-xtts": 2000}
+    assert broker.residuals == {"rtx3090/echo-xtts": 200}
+    assert broker._over_warm == {"rtx3090/echo-xtts"}
+    assert broker.stopped == {"echo-xtts": "L2"}  # the other node's service keeps its rewarm
+
+
 async def test_refreshing_a_forgotten_node_is_a_clean_not_found() -> None:
     broker = Broker(
         BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agents))

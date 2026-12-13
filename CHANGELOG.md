@@ -61,6 +61,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- Admission's eviction bookkeeping: a plan cut short (its lease left the queue, or the task was cancelled) no longer
+  counts residents it never reached as confirmed evictions; an evict callback that raises no longer leaves its lease
+  skipped by every pass until it expires; and a resume of a queued lease drops that lease's eviction plan. Packs
+  `pack-argus-iris-12f516825e`, `pack-argus-iris-8537bcf162`, `pack-argus-iris-d4bda3475c`.
+- A forgotten node's residents leave no peaks, residuals, over-`warm_mb` warnings or pending rewarms behind, so a host
+  announced again under that name starts from a clean ledger (pack `pack-argus-iris-466b26b7ce`).
 - A lease for a model that is being evicted for a queued lease is no longer admitted as if the model were loaded: its
   weights count towards what it needs until the eviction ends, so it waits behind that lease instead of taking the
   memory being freed for it. Found in review of the lease lifecycle model (#111).
