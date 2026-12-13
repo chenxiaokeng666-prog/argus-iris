@@ -1,5 +1,7 @@
 # Operating argus-iris
 
+What runs where, and on which GPUs and workloads: [compatibility.md](compatibility.md). Something wrong: [Troubleshooting](#troubleshooting).
+
 ## Run
 
 For the compose files, copy [deploy/.env.example](../deploy/.env.example) to `deploy/.env` and fill in the host's
@@ -196,3 +198,74 @@ and every node, with Forget for registrations and announced nodes. **Connect** (
 for a new service or GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
 token". It is kept in that tab's session storage only.
 
+
+## Troubleshooting
+
+Start with the two health routes. Each answers 200 even when something is wrong, and says what:
+
+```bash
+curl -s localhost:8120/health    # the broker: "agents" says which nodes it cannot reach
+curl -s localhost:9110/health    # an agent: "nvml_error" and "docker_error" say what it cannot read
+```
+
+`docker compose logs broker agent` (or the terminal, when run natively) has the rest. Look for `warning` lines.
+
+**The broker shows a node as unreachable** (`"agents": {"gpu0": false}`, and the node card says
+`ConnectError: All connection attempts failed`). The broker cannot open the node's `agent_url`.
+
+- Check that the agent is running and answers on that URL from the broker's side.
+- In the multi-host compose files, each agent listens on `HOST_IP`. With the default (127.0.0.1), no other host can
+  reach it, and neither can a broker container on the same host, which reaches it at the LAN address. Set `HOST_IP` to
+  the host's LAN address.
+- In the standalone compose file, broker and agent share the host's network, and `agent_url` is
+  `http://127.0.0.1:9110`.
+- The broker container does not read the host's `/etc/hosts`: use names your DNS resolves, or IPs.
+
+**`nvml_error` on the agent.**
+
+- `NVMLError_LibraryNotFound: NVML Shared Library Not Found`: the agent cannot see the driver. In Docker, the
+  container did not get the GPU. Check that `docker run --rm --gpus all ubuntu nvidia-smi` works, and install or
+  configure the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  if not.
+- `could not select device driver "nvidia" with capabilities: [[gpu]]`, when the container starts: the same cause,
+  reported by Docker.
+- Natively: check that `nvidia-smi` works for the user that runs the agent.
+
+**`docker_error` on the agent** (`docker unreachable: [Errno 2] No such file or directory`). The agent cannot open the
+Docker socket. GPU sampling still works, but GPU processes appear by PID instead of by container, and container
+actions fail. The compose files mount `/var/run/docker.sock`. A native agent needs a user in the `docker` group. For
+Podman, set `IRIS_AGENT_DOCKER_SOCKET` to Podman's socket ([compatibility.md](compatibility.md#docker-podman-and-processes-outside-containers)).
+
+**A service shows `down`.** The broker cannot reach its `base_url`.
+
+- With the multi-host compose files, the broker runs on a bridge network, where `127.0.0.1` is the broker container
+  itself. Use the host's LAN address, and make the service listen on it. Ollama listens on 127.0.0.1 unless
+  `OLLAMA_HOST=0.0.0.0` is set.
+- The standalone compose file uses the host's network, so `127.0.0.1` works there.
+
+**A service's VRAM shows as `unattributed` or as a `process` resident instead of under the service.** Set the
+service's `container` to its container's exact name (`docker ps`). The agent needs `pid: host` and `cgroup: host` to
+match processes to containers. Both compose files set them.
+
+**Leases, registrations, warm or evict answer 403 ("this route is closed").** The broker has no
+`ARGUS_GPU_BROKER_TOKEN` ([ADR-0013](adr/0013-close-every-write-route-while-the-caller-token-is-unset.md)). Reads and the dashboard still work. Put the token in `broker.env`
+([Tokens](#tokens)) and restart the broker. A 401 means the caller sent a different token, or none.
+
+**The broker ignores `broker.env`.** Its log says why, as `suite settings file /etc/argus/iris/broker.env: not read:
+...`, naming the cause (wrong owner, too-open mode, not found). The file must be root-owned, group 8120, mode 640, in
+the directory `IRIS_SECRETS_DIR` mounts.
+
+**`registrations_not_saved` in the broker's log.** The `iris-state` volume is not writable. A volume created before
+the image ran as uid 8120 is root-owned. Fix it once with
+`docker run --rm -v argus-iris_iris-state:/s busybox chown -R 8120:8120 /s` (the volume's name is
+`<compose project>_iris-state`). Until then, registrations live in memory and clients re-register within
+`registration_ttl_s`.
+
+**An agent's announcement is refused (409, `node_announce_refused` in the broker's log).** A node keeps the agent URL
+it was first announced from, even after it has lapsed ([ADR-0012](adr/0012-an-announced-node-keeps-its-url-until-it-is-forgotten.md)). If the host's address really changed,
+forget the node first, with `DELETE /nodes/{name}` and the caller token, or with Forget under **Services** on the
+dashboard.
+
+**The dashboard says `observe-only` and nothing is ever queued or evicted.** That is the default. `admission: observe`
+grants everything and records whether it would have fit. A policy rule acts only with `enforce: true`.
+`IRIS_REPORT_ONLY=1` forces both off. See [DESIGN.md](../DESIGN.md) before switching to `enforce`.

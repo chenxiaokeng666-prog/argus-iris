@@ -1,0 +1,108 @@
+# Compatibility
+
+What iris runs on, which workloads it understands, and how to use it from something other than the argus-cortex
+client. The [README](../README.md#platforms) has the short version.
+
+## Platforms
+
+The **broker** (`argus-iris serve`) is plain Python. It runs anywhere Python 3.11 or Docker runs, and needs no GPU.
+
+The **agent** (`argus-iris agent`) reads the GPU through NVML, NVIDIA's management library, which ships with the
+driver. It also reads `/proc` and `/sys/fs/cgroup` to tell which container a GPU process belongs to.
+
+| Host | Agent |
+|---|---|
+| Linux with an NVIDIA driver | Supported and tested, in Docker (with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)) and natively. |
+| Windows with an NVIDIA driver | Not tested. Under Docker Desktop's WSL 2 backend NVML reports each card's memory, but WSL does not report per-process GPU memory, so a resident is only seen through its adapter (ComfyUI's and Ollama's own APIs). Reports are welcome. |
+| macOS | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
+| AMD (ROCm), Intel, Apple GPUs | Not supported: there is no NVML. |
+
+When the agent cannot load NVML it keeps running. `/health` then shows `status: degraded` and an `nvml_error` such as
+`NVMLError_LibraryNotFound: NVML Shared Library Not Found`, and the broker shows the node without a card. See
+[Troubleshooting](operating.md#troubleshooting).
+
+## Several GPUs on one host
+
+Each GPU is one node. The agent samples every GPU on its host, and the broker picks a node's card by its `gpu`, the
+NVML index (`nvidia-smi -L` numbers them the same way). Two cards on one machine need one agent and two nodes:
+
+```yaml
+nodes:
+  gpu0: { agent_url: "http://127.0.0.1:9110", gpu: 0 }
+  gpu1: { agent_url: "http://127.0.0.1:9110", gpu: 1 }
+```
+
+A service sits on one node: give each card's Ollama or ComfyUI instance its own entry under `services`.
+
+`IRIS_AGENT_GPU` matters only for an agent that announces itself to the broker (`IRIS_BROKER_URL`). An announcement
+names one node and one GPU, so a two-card host that announces itself runs two agents, with different
+`IRIS_AGENT_NODE`, `IRIS_AGENT_GPU` and `IRIS_AGENT_PORT` values.
+
+## Docker, Podman and processes outside containers
+
+The agent uses the Docker socket for two things. It reads container names, so that a GPU process is shown as the
+container it belongs to. It also starts and stops containers, but only those on its `IRIS_AGENT_CONTAINERS`
+allowlist, and only with `IRIS_AGENT_TOKEN` set. Without the socket the agent still samples the GPU. `/health` then
+shows a `docker_error`, and GPU processes appear by PID.
+
+- **A service outside Docker** (an Ollama installed natively, a systemd unit) is fully readable through its adapter:
+  Ollama's loaded models and ComfyUI's state come from their own APIs, and `container` is simply left out. iris can
+  still evict through the API, but cannot start or stop the service. Any other GPU process with no container shows up
+  as a `process` resident named `pid-<pid>`.
+- **Podman** is not tested. The agent recognises Podman's cgroup paths (`libpod-<id>.scope`), and Podman serves a
+  Docker-compatible API: point `IRIS_AGENT_DOCKER_SOCKET` at it (for rootful Podman, `/run/podman/podman.sock`).
+
+## Workloads without their own adapter
+
+iris has four adapters: `comfyui`, `ollama`, `argus-http` (services that implement the Argus resident contract) and
+`external` (anything else with an HTTP health check). vLLM, llama.cpp's server, LM Studio, text-generation-webui,
+a training job and the like use `external`:
+
+```yaml
+services:
+  - { id: vllm, node: gpu0, adapter: external, base_url: "http://127.0.0.1:8000", health_path: /health,
+      container: vllm }
+  - { id: llama-cpp, node: gpu0, adapter: external, base_url: "http://127.0.0.1:8080", health_path: /health }
+```
+
+What iris knows about an `external` service:
+
+- whether it is up: `health_path` answers 2xx
+- how much VRAM it holds: through `container`, or as an unclaimed `pid-<pid>` process without one
+- how long it has been idle: from the agent, as no change in its memory and no GPU utilisation
+- what it cannot know: which model is loaded, or whether a request is in flight. So it can only be freed by stopping
+  it, as below.
+
+To let admission free its memory, add `evict_by: stop`: the agent then stops the container when a lease needs the
+room, and starts it again once no lease is active there. That needs the container on the agent's
+`IRIS_AGENT_CONTAINERS`, the agent token, and a policy rule matching the resident with `enforce: true`. Use it only
+for a service whose clients can wait for it, or fall back to something else, while it is down.
+
+## Taking a lease without the argus-cortex client
+
+The [argus-cortex](https://github.com/smk762/argus-cortex) client (`BrokerCoordinator`) handles leases for Python
+services: retries, heartbeats, and falling back when the broker is down. Anything else can use the HTTP API directly.
+Every lease route needs `ARGUS_GPU_BROKER_TOKEN` as a bearer token, and answers 403 while the broker has none set
+([Tokens](operating.md#tokens)).
+
+```bash
+H='Authorization: Bearer '"$ARGUS_GPU_BROKER_TOKEN"
+# Ask for 4000 MB on any node. "target" defaults to "in-process": the caller's own process will use the memory.
+curl -s -X POST localhost:8120/leases -H "$H" -H 'content-type: application/json' \
+  -d '{"tenant": "my-script", "vram_mb": 4000, "priority": "batch", "ttl_s": 60}'
+# {"lease_id": "b232f9cc...", "state": "granted", "node": "gpu0", "device": 0, "vram_mb": 4000, ...}
+
+# While working, heartbeat more often than ttl_s, or the lease expires
+curl -s -X POST localhost:8120/leases/$LEASE/heartbeat -H "$H" -H 'content-type: application/json' -d '{"progress": 0.5}'
+
+# When done
+curl -s -X POST localhost:8120/leases/$LEASE/release -H "$H"
+```
+
+- **When it doesn't fit:** with `admission: enforce`, a lease that does not fit comes back `queued`, with a
+  `position`. Poll `GET /leases/{id}` until it says `granted`, and heartbeat meanwhile. "Busy" is never an HTTP error.
+- **Where to run:** `device` is the NVML index on the granted `node`. Pass it to `CUDA_VISIBLE_DEVICES`.
+- **Asking for a service:** to ask for room in a service rather than in your own process, set `target` to the
+  service's id, or to `ollama:<model>` for an Ollama model. The grant's `base_url` then says which service to call.
+- **The full schema:** the request and reply models are `LeaseRequest`, `LeaseStatus` and `Heartbeat` in argus-cortex's
+  `gpu_wire`, and the broker serves them at `/docs`.
