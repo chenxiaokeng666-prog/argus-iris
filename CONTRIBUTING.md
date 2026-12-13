@@ -1,0 +1,42 @@
+# Contributing to argus-iris
+
+Bug reports, ideas and pull requests are all welcome. If you are unsure about something, open an issue and ask.
+
+## Reporting
+
+- **Bugs and feature requests:** [open an issue](https://github.com/smk762/argus-iris/issues/new/choose). The bug
+  template asks for your version, platform and the two `/health` outputs, which answer most questions.
+- **Security problems:** report them privately through the Security tab, as [SECURITY.md](SECURITY.md) describes.
+- **Platform reports are especially useful.** iris is tested on Linux. If you run it on Windows (Docker Desktop or
+  WSL 2), on an unusual GPU, or next to a service with no adapter (vLLM, llama.cpp, LM Studio), tell us what worked.
+
+## Development
+
+You need Python 3.11+, [uv](https://docs.astral.sh/uv/) and make.
+
+```bash
+git clone https://github.com/smk762/argus-iris && cd argus-iris
+make install   # .venv with an editable install and the dev extras
+make test      # pytest
+make lint      # ruff check + ruff format --check
+make format    # fix what lint can fix
+```
+
+Run one test with `uv run --no-sync pytest tests/test_x.py::test_name -q`. Tests need no GPU and no Docker.
+
+To try a change on a real GPU, run the broker and agent from your checkout as in the README's quickstart, using
+`uv run --no-sync argus-iris agent` and `uv run --no-sync argus-iris serve -c iris.yaml`. Alternatively, run
+`docker compose build` and set `IRIS_TAG` to the image it builds.
+
+Read [DESIGN.md](DESIGN.md) before changing admission, eviction or the residency policy. The decisions behind its rules
+are in [docs/adr/](docs/adr/README.md), and the rules a test enforces are in [INVARIANTS.md](INVARIANTS.md). The
+dashboard in `src/argus_iris/ui/` is plain HTML and ES modules with no build step. Don't edit `ui/brand/` or
+`ui/vendor/`: they are copied from elsewhere.
+
+## Pull requests
+
+- Branch from `dev` and open the PR against **`dev`**. `main` only receives releases.
+- Keep a PR to one change. Add or update tests, and add a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md)
+  for anything a user would notice.
+- `make lint` and `make test` must pass. CI runs the same checks.
+- Don't edit the version: it comes from git tags.
