@@ -21,6 +21,10 @@ caller never supplies a host the broker will send a token to.
   is the same agent. A host that really moved is forgotten first with ``DELETE /nodes/{name}``, which takes the
   caller token (ADR-0012).
 
+- **Operator entries.** Services and nodes an operator adds from the dashboard (``/operator`` routes, the operator
+  token; ADR-0015) count as configured, after the config file's, which win on id and name. They outrank what tenants
+  register and agents announce, as the file does. A service's token is a value kept here, never an env var name.
+
 Registered services are kept in ``config.services`` after the configured ones, changed in place: the lease book and
 residency share that list, and ``Broker.reconcile`` rebuilds the adapters. Everything is in memory, and written to
 ``<state_dir>/registrations.json`` (mode 0600) when a state directory is set.
@@ -45,7 +49,7 @@ from argus_cortex import utc_now
 from argus_cortex.gpu_wire import IN_PROCESS, TenantManifest, TenantResident, target_service
 from pydantic import ValidationError
 
-from argus_iris.broker.config import BrokerConfig, NodeConfig, RegisteredService, ServiceConfig
+from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, RegisteredService, ServiceConfig
 from argus_iris.models import ContainerEntry, PortMap
 
 log = structlog.get_logger("argus_iris.registry")
@@ -66,6 +70,10 @@ ADAPTERS = {
 
 class RegistrationError(ValueError):
     """A registration iris refuses: a bad node name or agent URL."""
+
+
+class OperatorConflict(RegistrationError):
+    """An operator change the config file or another entry rules out (a 409)."""
 
 
 class NodeConflict(RegistrationError):
@@ -137,8 +145,80 @@ class Registry:
     placements: list[Placement] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.configured = list(self.config.services)
-        self.configured_nodes = dict(self.config.nodes)
+        self.file_services = list(self.config.services)  # the config file's, as loaded: GET /config shows these
+        self.file_nodes = dict(self.config.nodes)
+        self.operator_services: dict[str, OperatorService] = {}
+        self.operator_nodes: dict[str, NodeConfig] = {}
+        self._configured_fp: list[str] = []
+        self._combine()
+
+    def _combine(self) -> None:
+        """``configured``: the file's services, then the operator's (never one with a file id). ``configured_nodes``
+        likewise, the file winning on name. Both rank above registrations and announcements."""
+        ids = {s.id for s in self.file_services}
+        self.configured = [*self.file_services, *(s for i, s in self.operator_services.items() if i not in ids)]
+        self.configured_nodes = {**self.operator_nodes, **self.file_nodes}
+        for name, node in self.operator_nodes.items():
+            if name not in self.file_nodes:
+                self.config.nodes[name] = node
+
+    # ── operator entries (ADR-0015) ──────────────────────────────────────────────────────────────────────────────
+
+    def put_operator_node(self, name: str, node: NodeConfig) -> str:
+        """Add or change an operator node. ``"added"`` or ``"changed"``; :class:`OperatorConflict` for a name the
+        config file holds. An announced node of that name gives way: the operator said where it is."""
+        if not NODE_NAME.fullmatch(name):
+            raise RegistrationError(f"node name {name!r} must match {NODE_NAME.pattern}")
+        if name in self.file_nodes:
+            raise OperatorConflict(f"node {name!r} is in the config file")
+        node = node.model_copy(update={"agent_url": _agent_url(node.agent_url)})
+        status = "changed" if name in self.operator_nodes else "added"
+        self.announced.pop(name, None)
+        self.operator_nodes[name] = node
+        self._combine()
+        self.save()
+        log.info("operator_node", node=name, status=status)
+        return status
+
+    def delete_operator_node(self, name: str) -> bool:
+        if name not in self.operator_nodes:
+            return False
+        using = sorted(s.id for s in self.operator_services.values() if s.node == name)
+        if using:
+            raise OperatorConflict(f"node {name!r} still has operator services: {', '.join(using)}")
+        del self.operator_nodes[name]
+        self.config.nodes.pop(name, None)
+        self.inventory.pop(name, None)
+        self._combine()
+        self.save()
+        log.info("operator_node_removed", node=name)
+        return True
+
+    def put_operator_service(self, svc: OperatorService, *, token: str | None = None, keep_token: bool = True) -> str:
+        """Add or change an operator service. *token* replaces its token; with ``keep_token`` and no *token*, a
+        changed service keeps the one it had. :class:`OperatorConflict` for an id the config file holds or a node
+        iris does not know."""
+        if any(s.id == svc.id for s in self.file_services):
+            raise OperatorConflict(f"service {svc.id!r} is in the config file")
+        if svc.node not in self.config.nodes:
+            raise OperatorConflict(f"no node {svc.node!r}: add the node first")
+        old = self.operator_services.get(svc.id)
+        if token is None and keep_token and old is not None:
+            token = old._token  # noqa: SLF001 - the same class
+        self.operator_services[svc.id] = svc.with_token(token or None)
+        self._combine()
+        self.save()
+        status = "changed" if old else "added"
+        log.info("operator_service", service=svc.id, node=svc.node, status=status)
+        return status
+
+    def delete_operator_service(self, service_id: str) -> bool:
+        if self.operator_services.pop(service_id, None) is None:
+            return False
+        self._combine()
+        self.save()
+        log.info("operator_service_removed", service=service_id)
+        return True
 
     # ── tenants ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -290,6 +370,13 @@ class Registry:
         changed = _fingerprint(services) != _fingerprint(self.services)
         if not changed:
             services = self.services  # keep the objects the adapters already hold
+        configured_fp = [
+            *_fingerprint(self.configured),
+            *(f"token:{s.id}:{bool(s.headers())}" for s in self.configured),
+        ]
+        if configured_fp != self._configured_fp:  # an operator service came, went or changed: rebuild its adapter
+            self._configured_fp = configured_fp
+            changed = True
         for svc in services:  # tokens can change without the service doing so
             reg = self.tenants[svc.tenant]
             res = next(r for r in reg.manifest.residents if r.name == svc.resident)
@@ -439,8 +526,18 @@ class Registry:
         out: list[dict[str, Any]] = []
         for s in self.config.services:
             row = s.model_dump(mode="json", exclude={"token_env"})
-            row["origin"] = "tenant" if isinstance(s, RegisteredService) else "config"
-            if isinstance(s, RegisteredService):
+            row["origin"] = (
+                "tenant"
+                if isinstance(s, RegisteredService)
+                else "operator"
+                if isinstance(s, OperatorService)
+                else "config"
+            )
+            if isinstance(s, OperatorService):
+                row["admin_token"] = bool(s.headers())
+                entry = next((e for e in self.inventory.get(s.node, []) if e.name == s.container), None)
+                row["managed"] = entry.managed if entry else None
+            elif isinstance(s, RegisteredService):
                 reg = self.tenants.get(s.tenant)
                 row["lapsed"] = bool(reg and self.lapsed(reg))
                 row["admin_token"] = bool(s.headers())
@@ -460,7 +557,11 @@ class Registry:
                     "name": name,
                     "agent_url": cfg.agent_url,
                     "gpu": cfg.gpu,
-                    "origin": "agent" if a else "config",
+                    "origin": "agent"
+                    if a
+                    else "operator"
+                    if name in self.operator_nodes and name not in self.file_nodes
+                    else "config",
                     "announced_at": a.announced_at if a else None,
                     "seen_at": a.seen_at if a else None,
                     "lapsed": self.node_lapsed(name),
@@ -508,6 +609,13 @@ class Registry:
                 }
                 for n, a in self.announced.items()
             },
+            "operator": {
+                "nodes": {n: node.model_dump(mode="json") for n, node in self.operator_nodes.items()},
+                "services": {
+                    i: {"service": s.model_dump(mode="json", exclude={"origin"}), "token": s._token}  # noqa: SLF001
+                    for i, s in self.operator_services.items()
+                },
+            },
         }
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -553,8 +661,32 @@ class Registry:
                         datetime.fromisoformat(row["announced_at"]),
                         datetime.fromisoformat(row["seen_at"]),
                     )
+        operator = data.get("operator") or {}
+        for n, row in (operator.get("nodes") or {}).items():
+            try:
+                if not NODE_NAME.fullmatch(n) or n in self.file_nodes:
+                    raise ValueError("name taken by the config file" if n in self.file_nodes else "bad name")
+                self.operator_nodes[n] = NodeConfig.model_validate(row)
+                self.announced.pop(n, None)
+            except (TypeError, ValueError, ValidationError) as exc:
+                log.warning("operator_node_skipped", node=n, error=str(exc)[:300])
+        self._combine()
+        for i, row in (operator.get("services") or {}).items():
+            try:
+                svc = OperatorService.model_validate(row["service"])
+                if svc.id != i or any(s.id == i for s in self.file_services) or svc.node not in self.config.nodes:
+                    raise ValueError("id taken by the config file, or an unknown node")
+                self.operator_services[i] = svc.with_token(row.get("token") or None)
+            except (KeyError, TypeError, ValueError, ValidationError) as exc:
+                log.warning("operator_service_skipped", service=i, error=str(exc)[:300])
+        self._combine()
         self._apply_nodes()
-        log.info("registrations_loaded", tenants=sorted(self.tenants), nodes=sorted(self.announced))
+        log.info(
+            "registrations_loaded",
+            tenants=sorted(self.tenants),
+            nodes=sorted(self.announced),
+            operator=sorted([*self.operator_nodes, *self.operator_services]),
+        )
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────

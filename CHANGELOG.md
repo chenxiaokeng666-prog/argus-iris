@@ -6,6 +6,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- Operators can add, change and remove services and nodes over the API (`/operator/…`, ADR-0015), kept in the state
+  directory beside registrations; the config file still wins. `POST /operator/probe` says whether the broker reaches an
+  address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).
+  These routes need the new operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold; a standalone broker
+  generates it (`argus-iris token --operator`). `/health` gains `operator_token`.
 - A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
   set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
   gains `caller_token` (whether one is set, never the value).

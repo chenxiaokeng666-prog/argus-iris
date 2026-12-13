@@ -84,6 +84,31 @@ announcements get a 409 and the node stays lapsed until it is forgotten (ADR-001
 (`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
+### Adding services and nodes without editing the config
+
+The `/operator` routes add, change and remove services and nodes at run time ([ADR-0015](adr/0015-operators-edit-services-and-nodes-with-their-own-token.md)).
+They need the operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold, and are closed (403) while it is unset.
+Put it in the broker's token file like the others, or let a standalone broker generate it (`argus-iris token
+--operator`). What they add is kept in the state directory with the registrations and survives a restart. The config
+file still wins: an id or node name it holds cannot be taken, and `GET /config` shows only the file.
+
+```bash
+OP="Authorization: Bearer $IRIS_OPERATOR_TOKEN"
+# Can the broker reach it? Steps, and what to try for the one that failed (firewall rules per OS, loopback binds…)
+curl -s -H "$OP" -H 'Content-Type: application/json' -d '{"url": "http://192.168.1.20:11434/api/tags"}' \
+  http://localhost:8120/operator/probe
+curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' -d '{"agent_url": "http://192.168.1.20:9110"}' \
+  http://localhost:8120/operator/nodes/lab
+curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' \
+  -d '{"node": "lab", "adapter": "ollama", "base_url": "http://192.168.1.20:11434", "token": "optional"}' \
+  http://localhost:8120/operator/services/ollama-lab
+curl -s -H "$OP" http://localhost:8120/operator            # what operators added; tokens show as set or not
+```
+
+A service takes the config file's fields except `id` (the path) and `token_env`: give `token` as a value instead. It
+is kept (mode 600) and never shown back. Leave it out to keep the current one, or send `""` to clear it. A node is
+removed only once no operator service uses it.
+
 ### Service directory
 
 Any container whose compose file labels it `argus.peer: <name>` (the name callers ask for: `nudenet`, `singguard`,

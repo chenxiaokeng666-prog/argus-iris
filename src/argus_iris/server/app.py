@@ -40,15 +40,16 @@ from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_latest
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 import argus_iris
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
 from argus_iris.broker.caller_token import ensure_caller_token
-from argus_iris.broker.config import BrokerConfig, load_config, report_only
+from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, load_config, report_only
 from argus_iris.broker.leases import LeaseConflict, LeaseRecord
 from argus_iris.broker.policy import Policy, load_policy
-from argus_iris.broker.registry import NodeConflict, RegistrationError
+from argus_iris.broker.probe import ProbeResult, probe
+from argus_iris.broker.registry import NODE_NAME, NodeConflict, OperatorConflict, RegistrationError
 from argus_iris.broker.state import Broker
 from argus_iris.models import NodeState, Resident
 
@@ -188,6 +189,13 @@ class _BrokerCollector:
         yield from (leases, lease_mb, unfit, stalled, ended, evictions, residency, tenants)
 
 
+class ProbeRequest(BaseModel):
+    """``POST /operator/probe``: the URL to try from the broker, e.g. a service's base_url plus its health_path."""
+
+    url: str = Field(max_length=2000)
+    timeout_s: float = Field(3.0, gt=0, le=10)
+
+
 def create_app(
     config: BrokerConfig | None = None, *, broker: Broker | None = None, poll: bool = True, policy: Policy | None = None
 ) -> FastAPI:
@@ -229,6 +237,7 @@ def create_app(
             # Whether the broker has a caller token, so the dashboard knows if its write buttons can work. Never
             # the value.
             "caller_token": bool(os.environ.get(config.caller_token_env, "").strip()),
+            "operator_token": bool(os.environ.get(config.operator_token_env, "").strip()),
             "polls": broker.polls,
             "leases": {"active": len(broker.leases.active()), "tenants": len(broker.leases.tenants)},
             "agents": {name: s.reachable for name, s in broker.nodes.items()},
@@ -302,6 +311,15 @@ def create_app(
             raise HTTPException(403, f"this route is closed: {config.caller_token_env} is not set on the broker")
         if not check_bearer(authorization, token):
             raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
+
+    def check_operator(authorization: str | None) -> None:
+        """The /operator routes change iris's own services and nodes, and probe where they are told: the operator
+        token, which callers never hold, and closed while it is unset (ADR-0015)."""
+        token = os.environ.get(config.operator_token_env, "")
+        if not token:
+            raise HTTPException(403, f"this route is closed: {config.operator_token_env} is not set on the broker")
+        if not check_bearer(authorization, token):
+            raise HTTPException(401, "bad or missing operator token", headers={"WWW-Authenticate": "Bearer"})
 
     def refuse_report_only() -> None:
         if report_only():
@@ -449,12 +467,98 @@ def create_app(
     async def forget_node(name: str, authorization: str | None = Header(default=None)) -> dict:
         """Forget an announced node (a host taken out of service). Configured nodes stay: edit the config file."""
         check_caller(authorization)
-        if name in broker.registry.configured_nodes:
+        if name in broker.registry.file_nodes:
             raise HTTPException(409, f"node {name!r} is in the config file")
+        if name in broker.registry.operator_nodes:
+            raise HTTPException(409, f"node {name!r} was added by an operator: DELETE /operator/nodes/{name}")
         if not broker.registry.forget_node(name):
             raise HTTPException(404, f"no announced node {name!r}")
         broker.reconcile()
         return {"node": name, "forgotten": True}
+
+    # --- operator entries (ADR-0015): services and nodes added from the dashboard, and the reachability probe ------
+
+    def operator_view() -> dict:
+        reg = broker.registry
+        return {
+            "nodes": [n for n in reg.describe_nodes() if n["origin"] == "operator"],
+            "services": [s for s in reg.describe_services() if s["origin"] == "operator"],
+            "config_file": {"nodes": sorted(reg.file_nodes), "services": [s.id for s in reg.file_services]},
+        }
+
+    @app.get("/operator")
+    async def show_operator(authorization: str | None = Header(default=None)) -> dict:
+        """What operators added, with the config file's names (which they cannot take). Tokens show as set or not."""
+        check_operator(authorization)
+        return operator_view()
+
+    @app.put("/operator/nodes/{name}")
+    async def put_operator_node(name: str, node: NodeConfig, authorization: str | None = Header(default=None)) -> dict:
+        """Add or change a node: a GPU host's agent at ``agent_url``. 409 for a name the config file holds."""
+        check_operator(authorization)
+        try:
+            status = broker.registry.put_operator_node(name, node)
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistrationError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        broker.reconcile()
+        return {"node": name, "status": status}
+
+    @app.delete("/operator/nodes/{name}")
+    async def delete_operator_node(name: str, authorization: str | None = Header(default=None)) -> dict:
+        check_operator(authorization)
+        try:
+            removed = broker.registry.delete_operator_node(name)
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if not removed:
+            raise HTTPException(404, f"no operator node {name!r}")
+        broker.reconcile()
+        return {"node": name, "removed": True}
+
+    @app.put("/operator/services/{service_id}")
+    async def put_operator_service(
+        service_id: str, body: dict, authorization: str | None = Header(default=None)
+    ) -> dict:
+        """Add or change a service: the config file's service fields (node, adapter, base_url, container, paths…)
+        without ``id`` and ``token_env``, plus ``token``: a value to send as its bearer token. Omitted, a changed
+        service keeps its token; ``""`` clears it. The token is never shown back."""
+        check_operator(authorization)
+        if not NODE_NAME.fullmatch(service_id):
+            raise HTTPException(422, f"service id {service_id!r} must match {NODE_NAME.pattern}")
+        fields = dict(body)
+        token = fields.pop("token", None)
+        if token is not None and not isinstance(token, str):
+            raise HTTPException(422, "token must be a string")
+        if "id" in fields and fields["id"] != service_id:
+            raise HTTPException(422, "the id is the path's")
+        fields["id"] = service_id
+        try:
+            svc = OperatorService.model_validate(fields)
+        except ValidationError as exc:
+            raise HTTPException(422, json.loads(exc.json(include_url=False))) from exc
+        try:
+            status = broker.registry.put_operator_service(svc, token=token, keep_token=token is None)
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        broker.reconcile()
+        return {"service": service_id, "status": status}
+
+    @app.delete("/operator/services/{service_id}")
+    async def delete_operator_service(service_id: str, authorization: str | None = Header(default=None)) -> dict:
+        check_operator(authorization)
+        if not broker.registry.delete_operator_service(service_id):
+            raise HTTPException(404, f"no operator service {service_id!r}")
+        broker.reconcile()
+        return {"service": service_id, "removed": True}
+
+    @app.post("/operator/probe", response_model=ProbeResult, response_model_by_alias=True)
+    async def operator_probe(req: ProbeRequest, authorization: str | None = Header(default=None)) -> ProbeResult:
+        """Whether the broker reaches *url* (name, TCP, HTTP), with what to try for the step that failed. Run it
+        before saving a service (its base_url plus health_path) or a node (its agent_url plus /health)."""
+        check_operator(authorization)
+        return await probe(req.url, broker.client, timeout_s=req.timeout_s)
 
     @app.get("/tenants", response_model=list[TenantManifest])
     async def tenants() -> list[TenantManifest]:
@@ -516,7 +620,7 @@ def create_app(
     async def show_config() -> dict:
         """The config file as loaded: registered services and announced nodes are on /services and /registry."""
         shown = config.model_copy(
-            update={"services": broker.registry.configured, "nodes": broker.registry.configured_nodes}
+            update={"services": broker.registry.file_services, "nodes": broker.registry.file_nodes}
         )
         return json.loads(shown.model_dump_json())
 
