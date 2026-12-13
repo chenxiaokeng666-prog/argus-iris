@@ -418,7 +418,7 @@ def create_app(
         body: NodeAnnouncement, request: Request, authorization: str | None = Header(default=None)
     ) -> dict:
         """An agent announces its node. Authenticated with the agent token, so only an agent that already holds the
-        secret the broker sends to agents can add one. 409 when the name is held by a live agent at another URL."""
+        secret the broker sends to agents can add one. 409 when the name is held at another URL, lapsed or not."""
         token = os.environ.get(config.agent_token_env, "")
         if not token:
             raise HTTPException(403, f"node announcements are disabled: {config.agent_token_env} is not set")
