@@ -87,7 +87,7 @@ announcement on the node (`refused`: its URL, when, how many since), until the n
 
 ### Adding services and nodes without editing the config
 
-The `/operator` routes add, change and remove services and nodes at run time ([ADR-0015](adr/0015-operators-edit-services-and-nodes-with-their-own-token.md)).
+The dashboard's **Manage** tab, or the `/operator` routes, add, change and remove services and nodes at run time ([ADR-0015](adr/0015-operators-edit-services-and-nodes-with-their-own-token.md)).
 They need the operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold, and are closed (403) while it is unset.
 Put it in the broker's token file like the others, or let a standalone broker generate it (`argus-iris token
 --operator`). What they add is kept in the state directory with the registrations and survives a restart. The config

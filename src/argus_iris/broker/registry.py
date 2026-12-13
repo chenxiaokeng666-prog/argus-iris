@@ -575,6 +575,8 @@ class Registry:
                     "name": name,
                     "agent_url": cfg.agent_url,
                     "gpu": cfg.gpu,
+                    "reserve_mb": cfg.reserve_mb,
+                    "headroom_mb": cfg.headroom_mb,
                     "origin": "agent"
                     if a
                     else "operator"

@@ -6,6 +6,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- The dashboard's **Manage** tab adds, edits and removes services and GPU hosts (the `/operator` routes) with the
+  operator token, and tests an address from the broker before saving it: each step passed or failed, and what to try
+  for the one that failed. `/registry` nodes gain `reserve_mb` and `headroom_mb`.
 - Operators can add, change and remove services and nodes over the API (`/operator/…`, ADR-0015), kept in the state
   directory beside registrations; the config file still wins. `POST /operator/probe` says whether the broker reaches an
   address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).

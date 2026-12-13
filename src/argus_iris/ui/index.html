@@ -11,7 +11,9 @@
   <script src="vendor/dh/dh-theme.js"></script>
   <link rel="stylesheet" href="vendor/dh/dh-tokens.css">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="manage.css">
   <script type="module" src="app.js"></script>
+  <script type="module" src="manage.js"></script>
 </head>
 <body>
   <header class="bar">
@@ -35,7 +37,9 @@
 
   <p class="notice" id="readonly" hidden>
     <strong>Read-only.</strong> This broker has no <code>ARGUS_GPU_BROKER_TOKEN</code>, so leases, registrations and the
-    warm, evict and forget buttons are off. Everything else here is live.
+    warm, evict and forget buttons are off. Everything else here is live. Set it in the broker's token file, or start
+    the broker with <code>IRIS_GENERATE_CALLER_TOKEN=1</code> to have it make one, then read it with
+    <code>argus-iris token</code>.
     <a href="https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens" target="_blank" rel="noopener">How to set it</a>
   </p>
 
@@ -45,6 +49,7 @@
       <button type="button" role="tab" id="tab-services" aria-selected="false" tabindex="-1">Services <span class="count" id="count-services"></span></button>
       <button type="button" role="tab" id="tab-suite" aria-selected="false" tabindex="-1">Suite <span class="count" id="count-suite"></span></button>
       <button type="button" role="tab" id="tab-connect" aria-selected="false" tabindex="-1">Connect</button>
+      <button type="button" role="tab" id="tab-manage" aria-selected="false" tabindex="-1">Manage</button>
     </div>
 
     <section role="tabpanel" id="panel-gpus" aria-labelledby="tab-gpus">
@@ -174,6 +179,54 @@ residents:
         </article>
       </div>
     </section>
+    <section role="tabpanel" id="panel-manage" aria-labelledby="tab-manage" hidden>
+      <div class="stack manage">
+        <p class="lede">Add services and GPU hosts without editing <code>iris.yaml</code> or restarting. The broker keeps
+          them and they survive a restart; what <code>iris.yaml</code> names wins and is not editable here. Test each
+          address from the broker before saving: it says what is in the way when the broker cannot reach it.</p>
+
+        <p class="notice" id="manage-closed" hidden>
+          <strong>Off on this broker.</strong> Managing services and hosts needs <code>IRIS_OPERATOR_TOKEN</code> on the
+          broker, a separate token from the one services use. A standalone broker started with
+          <code>IRIS_GENERATE_CALLER_TOKEN=1</code> makes one; elsewhere, add it to the broker's token file and restart.
+          <a href="https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#adding-services-and-nodes-without-editing-the-config" target="_blank" rel="noopener">How</a>
+        </p>
+
+        <div class="card" id="manage-locked" hidden>
+          <h2>Operator token</h2>
+          <p>Changes here need the broker's operator token. On a standalone install, print it with
+            <code>docker compose exec broker argus-iris token --operator</code>.</p>
+          <button type="button" class="btn" id="manage-unlock">Enter the operator token</button>
+        </div>
+
+        <div id="manage-body" hidden>
+          <p class="result" id="manage-status" role="status"></p>
+          <div class="manage-head">
+            <h2 id="cap-manage-services">Services</h2>
+            <button type="button" class="btn" id="add-service">Add a service</button>
+          </div>
+          <div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-manage-services">
+            <table>
+              <thead><tr><th scope="col">Service</th><th scope="col">Host</th><th scope="col">Adapter</th>
+                <th scope="col">Address</th><th scope="col">Token</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+              <tbody id="manage-services"></tbody>
+            </table>
+          </div>
+          <div class="manage-head">
+            <h2 id="cap-manage-nodes">GPU hosts</h2>
+            <button type="button" class="btn" id="add-node">Add a GPU host</button>
+          </div>
+          <div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-manage-nodes">
+            <table>
+              <thead><tr><th scope="col">Host</th><th scope="col">Agent</th><th scope="col" class="num">GPU</th>
+                <th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+              <tbody id="manage-nodes"></tbody>
+            </table>
+          </div>
+          <p class="meta" id="manage-file"></p>
+        </div>
+      </div>
+    </section>
   </div>
 
   <dialog id="token-dialog" aria-labelledby="token-title" aria-describedby="token-help">
@@ -197,6 +250,160 @@ residents:
       <p id="confirm-body"></p>
       <div class="actions">
         <button type="submit" class="btn danger" value="confirm" id="confirm-go">Forget</button>
+        <button type="submit" class="btn ghost" value="cancel" autofocus>Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="service-dialog" aria-labelledby="service-title">
+    <form class="manage-form" id="service-form">
+      <h1 id="service-title">Add a service</h1>
+      <div class="field">
+        <label for="svc-id">Name</label>
+        <span class="hint" id="svc-id-hint">Lower-case letters, digits, dots, dashes; leases can ask for it by this name.</span>
+        <input id="svc-id" name="id" required pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off" spellcheck="false"
+          aria-describedby="svc-id-hint" data-error="svc-id-error" autofocus>
+        <span class="error-msg" id="svc-id-error">Error: use lower-case letters, digits, dots and dashes, starting with a letter or digit.</span>
+      </div>
+      <div class="field">
+        <label for="svc-adapter">Kind</label>
+        <select id="svc-adapter" name="adapter" required data-error="svc-adapter-error">
+          <option value="ollama">Ollama</option>
+          <option value="comfyui">ComfyUI</option>
+          <option value="argus-http">Argus service (resident contract)</option>
+          <option value="external">Other HTTP service (up or down only)</option>
+        </select>
+        <span class="error-msg" id="svc-adapter-error">Error: choose what kind of service it is.</span>
+      </div>
+      <div class="field">
+        <label for="svc-node">GPU host</label>
+        <select id="svc-node" name="node" required data-error="svc-node-error"></select>
+        <span class="error-msg" id="svc-node-error">Error: add the GPU host first, then the service on it.</span>
+      </div>
+      <fieldset class="address">
+        <legend>Address, as the broker reaches it</legend>
+        <span class="hint" id="svc-host-hint">An IP address or a name. Paste a whole URL to fill all three.</span>
+        <div class="address-row">
+          <div class="field">
+            <label for="svc-scheme">Scheme</label>
+            <select id="svc-scheme" name="scheme"><option>http</option><option>https</option></select>
+          </div>
+          <div class="field grow">
+            <label for="svc-host">Host</label>
+            <input id="svc-host" name="host" required pattern="[A-Za-z0-9\[\]:.\-]+|[a-zA-Z]+://.+" autocomplete="off"
+              spellcheck="false" inputmode="url" aria-describedby="svc-host-hint" data-error="svc-host-error"
+              placeholder="192.168.1.20">
+            <span class="error-msg" id="svc-host-error">Error: enter an IP address or host name, like 192.168.1.20 or gpu-box.lan.</span>
+          </div>
+          <div class="field">
+            <label for="svc-port">Port</label>
+            <input id="svc-port" name="port" type="number" required min="1" max="65535" inputmode="numeric"
+              data-error="svc-port-error" placeholder="11434">
+            <span class="error-msg" id="svc-port-error">Error: a port from 1 to 65535.</span>
+          </div>
+        </div>
+      </fieldset>
+      <div class="field" id="svc-path-row" hidden>
+        <label for="svc-path">Health path</label>
+        <input id="svc-path" name="health_path" pattern="/\S*" value="/health" spellcheck="false" data-error="svc-path-error">
+        <span class="error-msg" id="svc-path-error">Error: a path starting with /, like /health.</span>
+      </div>
+      <details class="more">
+        <summary>More</summary>
+        <div class="field">
+          <label for="svc-container">Docker container</label>
+          <span class="hint" id="svc-container-hint">Its container name, so iris can tell its GPU memory apart. Leave empty outside Docker.</span>
+          <input id="svc-container" name="container" autocomplete="off" spellcheck="false" aria-describedby="svc-container-hint">
+        </div>
+        <div class="field">
+          <label for="svc-warm">VRAM once warm (MB)</label>
+          <span class="hint" id="svc-warm-hint">Optional. Empty: iris uses the most it has seen the service hold.</span>
+          <input id="svc-warm" name="warm_mb" type="number" min="0" step="1" inputmode="numeric"
+            aria-describedby="svc-warm-hint" data-error="svc-warm-error">
+          <span class="error-msg" id="svc-warm-error">Error: a whole number of MB, 0 or more.</span>
+        </div>
+      </details>
+      <div class="field">
+        <label for="svc-token">Service token</label>
+        <span class="hint" id="svc-token-hint"></span>
+        <input id="svc-token" name="token" type="password" autocomplete="off" spellcheck="false" aria-describedby="svc-token-hint">
+        <label class="check" id="svc-token-clear-row" hidden><input type="checkbox" name="token_clear"> Remove the token</label>
+      </div>
+      <div class="probe" id="svc-probe" role="status" hidden></div>
+      <p class="form-error" id="svc-error" role="alert" tabindex="-1" hidden></p>
+      <div class="actions">
+        <button type="button" class="btn ghost" id="svc-test">Test from the broker</button>
+        <button type="submit" class="btn ghost" value="cancel" formmethod="dialog" formnovalidate>Cancel</button>
+        <button type="submit" class="btn" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="node-dialog" aria-labelledby="node-title">
+    <form class="manage-form" id="node-form">
+      <h1 id="node-title">Add a GPU host</h1>
+      <p class="meta">Run <code>iris-agent</code> on the host first (the Connect tab has its settings). One agent covers
+        every GPU on its host: add the host once per card, with its GPU number.</p>
+      <div class="field">
+        <label for="node-name">Name</label>
+        <span class="hint" id="node-name-hint">A short name for this GPU, like gpu1 or rtx3090.</span>
+        <input id="node-name" name="name" required pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off" spellcheck="false"
+          aria-describedby="node-name-hint" data-error="node-name-error" autofocus>
+        <span class="error-msg" id="node-name-error">Error: use lower-case letters, digits, dots and dashes, starting with a letter or digit.</span>
+      </div>
+      <fieldset class="address">
+        <legend>Its agent's address, as the broker reaches it</legend>
+        <span class="hint" id="node-host-hint">An IP address or a name. Paste a whole URL to fill all three.</span>
+        <div class="address-row">
+          <div class="field">
+            <label for="node-scheme">Scheme</label>
+            <select id="node-scheme" name="scheme"><option>http</option><option>https</option></select>
+          </div>
+          <div class="field grow">
+            <label for="node-host">Host</label>
+            <input id="node-host" name="host" required pattern="[A-Za-z0-9\[\]:.\-]+|[a-zA-Z]+://.+" autocomplete="off"
+              spellcheck="false" inputmode="url" aria-describedby="node-host-hint" data-error="node-host-error"
+              placeholder="192.168.1.20">
+            <span class="error-msg" id="node-host-error">Error: enter an IP address or host name, like 192.168.1.20 or gpu-box.lan.</span>
+          </div>
+          <div class="field">
+            <label for="node-port">Port</label>
+            <input id="node-port" name="port" type="number" required min="1" max="65535" value="9110" inputmode="numeric"
+              data-error="node-port-error">
+            <span class="error-msg" id="node-port-error">Error: a port from 1 to 65535.</span>
+          </div>
+        </div>
+      </fieldset>
+      <div class="address-row">
+        <div class="field">
+          <label for="node-gpu">GPU number</label>
+          <input id="node-gpu" name="gpu" type="number" min="0" step="1" value="0" inputmode="numeric" data-error="node-gpu-error">
+          <span class="error-msg" id="node-gpu-error">Error: 0 or more, as nvidia-smi -L numbers them.</span>
+        </div>
+        <div class="field grow">
+          <label for="node-reserve">Keep free (MB)</label>
+          <input id="node-reserve" name="reserve_mb" type="number" min="0" step="1" inputmode="numeric"
+            aria-describedby="node-reserve-hint" data-error="node-reserve-error">
+          <span class="hint" id="node-reserve-hint">VRAM iris never hands out, e.g. what the desktop display uses.</span>
+          <span class="error-msg" id="node-reserve-error">Error: a whole number of MB, 0 or more.</span>
+        </div>
+      </div>
+      <div class="probe" id="node-probe" role="status" hidden></div>
+      <p class="form-error" id="node-error" role="alert" tabindex="-1" hidden></p>
+      <div class="actions">
+        <button type="button" class="btn ghost" id="node-test">Test from the broker</button>
+        <button type="submit" class="btn ghost" value="cancel" formmethod="dialog" formnovalidate>Cancel</button>
+        <button type="submit" class="btn" value="save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="manage-confirm" aria-labelledby="manage-confirm-title" aria-describedby="manage-confirm-body">
+    <form method="dialog">
+      <h1 id="manage-confirm-title">Remove?</h1>
+      <p id="manage-confirm-body"></p>
+      <div class="actions">
+        <button type="submit" class="btn danger" value="confirm">Remove</button>
         <button type="submit" class="btn ghost" value="cancel" autofocus>Cancel</button>
       </div>
     </form>
