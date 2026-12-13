@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in iris does not work as described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. A security problem goes through the Security tab's "Report a vulnerability" instead,
+        not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead. A screenshot of the dashboard helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`argus-iris version`, or the version in the dashboard's header"
+      placeholder: 0.2.4
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - deploy/standalone compose file
+        - repository compose.yaml (several hosts)
+        - pip / uvx, no Docker
+        - something else (say below)
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, GPU and driver
+      description: The OS, your GPU model or models, and the driver version from `nvidia-smi`
+      placeholder: Ubuntu 24.04, RTX 3090, driver 575.64
+    validations:
+      required: true
+  - type: textarea
+    id: health
+    attributes:
+      label: Health and logs
+      description: |
+        The output of `curl -s localhost:8120/health` and `curl -s localhost:9110/health`, plus the relevant lines
+        from `docker compose logs`. Remove any tokens before you paste.
+      render: text
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: The relevant parts of iris.yaml and policy.yaml, if the bug involves a service or a rule
+      render: yaml
