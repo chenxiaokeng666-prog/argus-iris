@@ -9,6 +9,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - Property tests for the dashboard (#110): Bombadil clicks, types and signs in at random on a broker seeded with fake
   GPUs and services (`tests/bombadil/`, `make ui-properties`, CI job `ui-properties`), once per broker mode (tokens
   set, no tokens, report-only), and checks the dashboard's properties in every state it reaches.
+- The image is published for `linux/arm64` as well as `linux/amd64` (#146), so a Raspberry Pi or an Apple Silicon Mac
+  runs the broker in Docker without emulation. The release checks that the pushed manifest lists both.
 
 ### Fixed
 

@@ -6,6 +6,8 @@ client. The [README](../README.md#platforms) has the short version.
 ## Platforms
 
 The **broker** (`argus-iris serve`) is plain Python. It runs anywhere Python 3.11 or Docker runs, and needs no GPU.
+The image `ghcr.io/smk762/argus-iris` is built for `linux/amd64` and, from the release after 0.3.0, `linux/arm64`,
+so a Raspberry Pi (64-bit OS) or an Apple Silicon Mac can run the broker in Docker without emulation.
 
 The **agent** (`argus-iris agent`) reads the GPU through NVML, NVIDIA's management library, which ships with the
 driver. It also reads `/proc` and `/sys/fs/cgroup` to tell which container a GPU process belongs to.
@@ -15,6 +17,7 @@ driver. It also reads `/proc` and `/sys/fs/cgroup` to tell which container a GPU
 | Linux with an NVIDIA driver | Supported and tested, in Docker (with the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)) and natively. |
 | Windows with an NVIDIA driver | Not tested. Under Docker Desktop's WSL 2 backend NVML reports each card's memory, but WSL does not report per-process GPU memory, so a resident is only seen through its adapter (ComfyUI's and Ollama's own APIs). Reports are welcome. |
 | macOS | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
+| Raspberry Pi, other arm64 boards | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
 | AMD (ROCm), Intel, Apple GPUs | Not supported: there is no NVML. |
 
 When the agent cannot load NVML it keeps running. `/health` then shows `status: degraded` and an `nvml_error` such as
