@@ -809,6 +809,7 @@ async function boot() {
     order.push(...Object.keys(c.nodes));
     $("#version").textContent = `v${h.version}`;
     setBrokerToken(h.caller_token);
+    setBrokerToken(h.operator_token, "operator");
     renderSnippets();
     $("#report-only").hidden = !h.report_only;
     document.body.toggleAttribute("data-report-only", Boolean(h.report_only)); // warm and evict answer 403: no buttons

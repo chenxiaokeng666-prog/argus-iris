@@ -176,11 +176,11 @@ residents:
     </section>
   </div>
 
-  <dialog id="token-dialog" aria-labelledby="token-title">
+  <dialog id="token-dialog" aria-labelledby="token-title" aria-describedby="token-help">
     <form method="dialog" id="token-form">
       <h2 id="token-title">Broker token</h2>
-      <p class="meta">Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a bearer token. It
-        is kept in this tab's session storage only.</p>
+      <p class="meta" id="token-help">Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a
+        bearer token. It is kept in this tab's session storage only.</p>
       <label for="token-input">Token</label>
       <input id="token-input" type="password" autocomplete="off" spellcheck="false" autofocus>
       <div class="actions">
