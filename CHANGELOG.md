@@ -12,6 +12,19 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   `nvml_error`, `docker_error`, services down, unattributed VRAM, closed write routes, an ignored `broker.env`, a
   root-owned `iris-state` volume and refused announcements (#120).
 
+- Dashboard first run and modes (#116, #117).
+  - A broker with no nodes says so and links to **Connect → Add a GPU host**, instead of waiting for a first poll
+    that never comes.
+  - A report-only broker shows a `report-only` chip and no warm or evict buttons.
+  - A node's agent problems are worded as what to check, with a link to Troubleshooting: unreachable, no NVIDIA
+    driver, no Docker. The raw error is kept below.
+  - Empty rows say what would appear there.
+  - **Suite** is marked optional, and **Connect** leads with adding ComfyUI, Ollama or another service in `iris.yaml`.
+  - The agent's snapshot carries `docker_error`, and `/nodes` carries `nvml_error` and `docker_error` beside `error`.
+  - The token handling moved to `ui/token.js` (`getToken`, `askToken`, `authedFetch`, `onTokenChange`,
+    `setBrokerToken`) for every view that writes, with a caller and an operator kind, each in its own session
+    storage. With `/health`'s `caller_token` (#136) false, the dashboard says it is read-only and hides warm, evict and
+    forget.
 - A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
   set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
   gains `caller_token` (whether one is set, never the value).

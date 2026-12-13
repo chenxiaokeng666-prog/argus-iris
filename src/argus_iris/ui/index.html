@@ -21,6 +21,7 @@
         <img class="lockup lockup-dark" src="brand/argus-iris-lockup-dark.svg" alt="" width="138" height="26">
       </h1>
       <span class="chip" id="mode" title="admission mode">…</span>
+      <span class="chip warn" id="report-only" hidden title="IRIS_REPORT_ONLY is set: every policy rule is unenforced, admission is observe and manual warm and evict are refused, whatever the config says">report-only</span>
       <span class="meta" id="version"></span>
     </div>
     <div class="status">
@@ -31,6 +32,12 @@
       <button type="button" class="btn ghost" data-dh-theme-toggle aria-label="Dark theme">Theme</button>
     </div>
   </header>
+
+  <p class="notice" id="readonly" hidden>
+    <strong>Read-only.</strong> This broker has no <code>ARGUS_GPU_BROKER_TOKEN</code>, so leases, registrations and the
+    warm, evict and forget buttons are off. Everything else here is live.
+    <a href="https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens" target="_blank" rel="noopener">How to set it</a>
+  </p>
 
   <div class="tabs">
     <div class="tablist" role="tablist" aria-label="Dashboard views">
@@ -43,7 +50,7 @@
     <section role="tabpanel" id="panel-gpus" aria-labelledby="tab-gpus">
       <div class="summary" id="summary" aria-live="polite"></div>
       <div id="nodes">
-        <p class="empty" id="placeholder">Waiting for the broker's first poll…</p>
+        <p class="empty" id="placeholder">Loading…</p>
       </div>
     </section>
 
@@ -82,6 +89,8 @@
 
     <section role="tabpanel" id="panel-suite" aria-labelledby="tab-suite" hidden>
       <div class="stack">
+        <p class="lede"><strong>Optional.</strong> A directory for services that find each other through iris, as the
+          Argus suite does. A setup with only ComfyUI and Ollama can ignore this tab.</p>
         <p class="lede">Every container labelled <code>argus.peer</code> on any node, and the peers the broker config names.
           Reached at the node agent's address and the published port; health from each one's <code>/health</code>, read every
           30 s. Label a service in its own compose file (<code>labels: {argus.peer: lens}</code>) to list it here.</p>
@@ -99,7 +108,36 @@
     <section role="tabpanel" id="panel-connect" aria-labelledby="tab-connect" hidden>
       <div class="stack connect">
         <article class="card">
-          <h2>Add a GPU service</h2>
+          <h2>Add ComfyUI, Ollama or another service</h2>
+          <p>List it under <code>services</code> in the broker's <code>iris.yaml</code>, on the node whose GPU it uses, then
+            restart the broker. <code>container</code> is its Docker container's name, so iris can tell its GPU memory
+            apart; leave it out for a service that does not run in Docker.</p>
+          <div class="snippet">
+            <pre tabindex="0"><code id="snippet-yaml"></code></pre>
+            <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-yaml" aria-label="Copy iris.yaml services example">Copy</button><span class="copy-tip" role="status"></span></span>
+          </div>
+          <p class="meta">Any other HTTP service (vLLM, llama.cpp, LM Studio) works with <code>adapter: external</code> and
+            its health path: iris then shows it up or down and counts its memory.
+            <a href="https://github.com/smk762/argus-iris/blob/dev/docs/compatibility.md#workloads-without-their-own-adapter" target="_blank" rel="noopener">More</a></p>
+        </article>
+        <article class="card" id="add-host" tabindex="-1">
+          <h2>Add a GPU host</h2>
+          <p>Run <code>iris-agent</code> on the host, then list it under <code>nodes</code> in the broker's
+            <code>iris.yaml</code> (<code>gpu1: { agent_url: "http://&lt;host&gt;:9110" }</code>) and restart the broker.
+            One agent covers every GPU on its host: give each card its own node, with <code>gpu: 0</code>,
+            <code>gpu: 1</code> and so on.</p>
+          <p>Or let it announce itself: start it with the agent token and this broker's URL, and it shows up as a node
+            within a minute.</p>
+          <div class="snippet">
+            <pre tabindex="0"><code id="snippet-agent"></code></pre>
+            <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-agent" aria-label="Copy agent environment">Copy</button><span class="copy-tip" role="status"></span></span>
+          </div>
+          <p class="meta">Set <code>IRIS_AGENT_URL</code> only when the broker cannot reach the agent at the address its
+            announcement comes from.</p>
+        </article>
+        <article class="card">
+          <h2>Register an Argus service</h2>
+          <p class="meta">Optional: for services built on the argus-cortex client, which register themselves.</p>
           <ol class="steps">
             <li>Give the service its broker URL and token. With argus-cortex 0.15 that is all: the client finds
               <code>gpu-tenant.yaml</code>, registers it at startup and renews it.</li>
@@ -134,26 +172,15 @@ residents:
           <p class="meta">Removing it: stop the service. It signs off on shutdown; iris keeps it while its container
             exists (so a warm can start it) and drops it once the container is removed, or at once with Forget.</p>
         </article>
-        <article class="card">
-          <h2>Add a GPU host</h2>
-          <p>Run <code>iris-agent</code> there with the agent token and this broker's URL. It announces itself and
-            shows up as a node within a minute.</p>
-          <div class="snippet">
-            <pre tabindex="0"><code id="snippet-agent"></code></pre>
-            <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-agent" aria-label="Copy agent environment">Copy</button><span class="copy-tip" role="status"></span></span>
-          </div>
-          <p class="meta">Set <code>IRIS_AGENT_URL</code> only when the broker cannot reach the agent at the address its
-            announcement comes from.</p>
-        </article>
       </div>
     </section>
   </div>
 
-  <dialog id="token-dialog" aria-labelledby="token-title">
+  <dialog id="token-dialog" aria-labelledby="token-title" aria-describedby="token-help">
     <form method="dialog" id="token-form">
       <h2 id="token-title">Broker token</h2>
-      <p class="meta">Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a bearer token. It
-        is kept in this tab's session storage only.</p>
+      <p class="meta" id="token-help">Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a
+        bearer token. It is kept in this tab's session storage only.</p>
       <label for="token-input">Token</label>
       <input id="token-input" type="password" autocomplete="off" spellcheck="false" autofocus>
       <div class="actions">
@@ -186,7 +213,7 @@ residents:
         <span class="chip origin" hidden>announced</span>
         <span class="meta seen"></span>
       </header>
-      <p class="node-error" hidden></p>
+      <div class="node-error" hidden></div>
       <div class="tiles"></div>
       <div class="vram" hidden>
         <div class="seg-bar" role="img"></div>
