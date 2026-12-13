@@ -17,11 +17,13 @@ name: iris
 x-image: &image ghcr.io/smk762/argus-iris:${IRIS_TAG:-latest}
 
 services:
-  broker:
+  broker:  # nosemgrep: service-peer-label standalone install outside the suite: no peer looks it up
     image: *image
     command: ["argus-iris", "serve"]
     restart: unless-stopped
-    network_mode: host
+    # Host network so "localhost" in iris.yaml reaches an Ollama or ComfyUI on the host's 127.0.0.1. The broker listens
+    # on IRIS_BIND, 127.0.0.1 by default, so nothing is published off loopback unless that is changed.
+    network_mode: host  # nosemgrep: compose-loopback listens on ${IRIS_BIND:-127.0.0.1}, not every interface
     volumes:
       - ./iris.yaml:/etc/argus-iris/iris.yaml:ro
       - ./policy.yaml:/etc/argus-iris/policy.yaml:ro
@@ -36,17 +38,17 @@ services:
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
       IRIS_POLICY: /etc/argus-iris/policy.yaml
       IRIS_STATE_DIR: /var/lib/argus-iris
-      # No token file: the dashboard shows everything, but leases, registrations and its warm/evict buttons are
-      # refused until ARGUS_GPU_BROKER_TOKEN is set (see "Tokens" above).
+      # No token file: the dashboard and every read work, but the routes that change something (leases, tenant
+      # registration, warm, evict) answer 403 until ARGUS_GPU_BROKER_TOKEN is set (ADR-0013). See "Tokens" above.
       ARGUS_ENV_FILE: "off"
       # ARGUS_ENV_FILE: /etc/argus/iris/broker.env
 
-  agent:
+  agent:  # nosemgrep: service-peer-label standalone install outside the suite: no peer looks it up
     image: *image
     command: ["argus-iris", "agent"]
     user: root                    # it reads the Docker socket, whose group differs from host to host
     restart: unless-stopped
-    network_mode: host
+    network_mode: host  # nosemgrep: compose-loopback listens on ${IRIS_BIND:-127.0.0.1}, not every interface
     pid: host                     # NVML reports host PIDs
     cgroup: host                  # to map a GPU process to its container
     volumes:
