@@ -37,6 +37,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
     `setBrokerToken`) for every view that writes, with a caller and an operator kind, each in its own session
     storage. With `/health`'s `caller_token` (#136) false, the dashboard says it is read-only and hides warm, evict and
     forget.
+- Dashboard phone pass (#121). On a touch screen every button and tab is at least 44px tall, the small table buttons
+  included. The VRAM legend prints each block's size, which a touch screen could not reach in a block a few pixels
+  wide. The leases column `Held` is now `Duration`: for a queued lease it is how long it has waited.
 - A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
   set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
   gains `caller_token` (whether one is set, never the value).

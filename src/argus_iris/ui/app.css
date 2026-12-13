@@ -87,6 +87,10 @@ code { font-family: var(--dh-mono); font-size: .92em; }
 .btn:disabled { opacity: .55; cursor: not-allowed; }
 .btn[aria-busy="true"] { cursor: progress; }
 .btn.small { min-block-size: 24px; padding: .1rem .5rem; font-size: var(--dh-text-2xs); }
+/* A finger, not a cursor: every control at least 44px tall (WCAG 2.5.5), the small table buttons included. */
+@media (pointer: coarse) {
+  .btn, .btn.small, [role="tab"] { min-block-size: 44px; }
+}
 
 /* ---------- tabs ---------- */
 .tablist {
@@ -193,6 +197,7 @@ body[data-report-only] .btn[data-act] { display: none; }
 
 .legend { list-style: none; display: flex; flex-wrap: wrap; gap: .3rem 1rem; padding: 0; margin: .5rem 0 0; font-size: var(--dh-text-2xs); color: var(--dh-muted); }
 .legend li { display: inline-flex; align-items: center; gap: .35rem; }
+.legend .mb { color: var(--dh-text); font-variant-numeric: tabular-nums; }
 .legend .sw { width: .7rem; height: .7rem; border-radius: 3px; background: var(--c); }
 .legend .sw.unattributed { --c: var(--dh-muted); }
 .legend .sw.held { background: repeating-linear-gradient(135deg, var(--dh-border) 0 2px, var(--dh-surface-2) 2px 4px); }
