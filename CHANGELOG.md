@@ -40,6 +40,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   `pack-argus-iris-d6b1359fff`). An announcement at another URL is a 409 until `DELETE /nodes/{name}` (caller token)
   forgets the node. Before, any host holding the shared agent token could take over a lapsed node's name, and with it
   the node's services and their tenants' admin tokens. A host whose address really changed needs that `DELETE` first.
+- CI runs argus-ci's suite rules (`suite-rules.yml` at v1.1.0). The 7 violations already on `dev` are in
+  `.suite-rules-baseline.json`, which may only shrink.
 - The image pins `python:3.11-slim` and uv (0.13.9) by digest (`PYTHON_IMAGE`, `UV_IMAGE` build args), and the
   workflows pin every third-party action to a commit SHA. CI's `dh-shared` job runs the vendored checker only if its
   sha256 matches `DH_SHARED_CHECKER_SHA256` in `ci.yml`; nothing fetched at run time is executed.
