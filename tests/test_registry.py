@@ -553,6 +553,34 @@ def test_moving_a_live_node_is_a_409_on_the_route(api) -> None:
     assert r.status_code == 200 and r.json()["status"] == "added"
 
 
+def test_a_lapsed_node_at_another_url_is_a_409_and_shows_on_the_registry(api) -> None:
+    """ADR-0012 on the route: a lapse does not free the name, and /registry says what was refused until a forget."""
+    client, broker = api
+    agent = {"Authorization": f"Bearer {AGENT}"}
+    start = broker.registry.clock()
+    broker.registry.clock = lambda: start
+    body = {"name": "gtx1070", "agent_url": "http://192.0.2.12:9110"}
+    assert client.post("/nodes", json=body, headers=agent).json()["status"] == "added"
+    assert next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")["refused"] is None
+
+    later = start + timedelta(seconds=broker.config.registration_ttl_s + 1)
+    broker.registry.clock = lambda: later
+    moved = {"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}
+    for _ in range(2):
+        r = client.post("/nodes", json=moved, headers=agent)
+        assert r.status_code == 409 and "DELETE /nodes/gtx1070" in r.json()["detail"]
+    assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
+    node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
+    assert node["lapsed"] and node["agent_url"] == "http://192.0.2.12:9110"
+    assert node["refused"]["agent_url"] == "http://198.51.100.7:9110" and node["refused"]["count"] == 2
+    assert datetime.fromisoformat(node["refused"]["at"]) == later
+
+    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    assert client.post("/nodes", json=moved, headers=agent).json()["status"] == "added"
+    node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
+    assert node["refused"] is None and not node["lapsed"]
+
+
 @pytest.mark.parametrize("agent_up", [True, False])
 async def test_a_node_forgotten_mid_poll_stays_forgotten(agent_up: bool) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
