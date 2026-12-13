@@ -60,6 +60,7 @@ make test      # pytest --tb=short -q
 make lint      # ruff check + format --check (pinned ruff 0.15.16)
 make format    # ruff format + --fix
 make dh-shared # sync-shared.mjs --check: vendor/dh must match .dh-shared.json
+make ui-properties # Bombadil explores the dashboard on a seeded fake broker (tests/bombadil/), per broker mode
 ```
 
 Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.

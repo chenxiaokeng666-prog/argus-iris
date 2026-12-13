@@ -792,8 +792,9 @@ window.addEventListener("resize", () => { for (const b of document.querySelector
 
 // The browser retries a dropped stream by itself, but gives up for good (CLOSED) on an answer that is not an event
 // stream, such as a proxy's 502 while the broker restarts: then open a new one, backing off up to 30 s.
+let stream = null;
 function connectEvents(setLive, handlers, delay = 1000) {
-  const es = new EventSource(api("events"));
+  const es = stream = new EventSource(api("events"));
   for (const [name, fn] of Object.entries(handlers)) es.addEventListener(name, fn);
   es.addEventListener("open", () => { delay = 1000; });
   es.addEventListener("error", () => {
@@ -803,6 +804,12 @@ function connectEvents(setLive, handlers, delay = 1000) {
     setTimeout(() => connectEvents(setLive, handlers, Math.min(delay * 2, 30000)), delay);
   });
 }
+
+// A page the browser keeps for Back (the back/forward cache) comes back as it was left: a token cleared since still
+// shows its views (Manage's entries), and its stream would keep holding one of the six connections a browser opens to
+// a host. Close the stream on the way out, and load the page fresh when it comes back. Both found by Bombadil (#110).
+window.addEventListener("pagehide", () => stream?.close());
+window.addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
 
 async function boot() {
   try {

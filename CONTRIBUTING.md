@@ -24,6 +24,12 @@ make format    # fix what lint can fix
 
 Run one test with `uv run --no-sync pytest tests/test_x.py::test_name -q`. Tests need no GPU and no Docker.
 
+`make ui-properties` lets [Bombadil](https://github.com/antithesishq/bombadil) click, type and sign in at random across
+the dashboard for a minute per broker mode, checking its properties ([tests/bombadil/dashboard.spec.ts](tests/bombadil/dashboard.spec.ts))
+in every state: one tab selected, badges that match their rows, no write button a broker would refuse, tokens never
+shown. It needs Node and Chrome or Chromium (`CHROME=/path/to/chrome` if it is not on PATH). The broker it runs is
+seeded with fake GPUs and services ([serve.py](tests/bombadil/serve.py)), so nothing leaves your machine.
+
 To try a change on a real GPU, run the broker and agent from your checkout as in the README's quickstart, using
 `uv run --no-sync argus-iris agent` and `uv run --no-sync argus-iris serve -c iris.yaml`. Alternatively, run
 `docker compose build` and set `IRIS_TAG` to the image it builds.

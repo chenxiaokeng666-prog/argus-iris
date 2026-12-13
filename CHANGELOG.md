@@ -6,11 +6,18 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- Property tests for the dashboard (#110): Bombadil clicks, types and signs in at random on a broker seeded with fake
+  GPUs and services (`tests/bombadil/`, `make ui-properties`, CI job `ui-properties`), once per broker mode (tokens
+  set, no tokens, report-only), and checks the dashboard's properties in every state it reaches.
 - The image is published for `linux/arm64` as well as `linux/amd64` (#146), so a Raspberry Pi or an Apple Silicon Mac
   runs the broker in Docker without emulation. The release checks that the pushed manifest lists both.
 
 ### Fixed
 
+- Dashboard: Back to a page the browser had kept (the back/forward cache) showed it as it was left, Manage's entries
+  included, even after the tab's operator token was cleared; such a page now loads fresh. The page also closes its
+  event stream when left, so kept pages no longer hold the browser's few connections to the broker. Found by the new
+  Bombadil run (#110).
 - `deploy-broker.sh` writes `IRIS_OPERATOR_TOKEN` to `broker.env` with the other tokens, so a fleet deployed with it
   gets a working Manage tab (#149). Run with no token at all, it leaves `broker.env` as it is instead of emptying it.
 
