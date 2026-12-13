@@ -54,6 +54,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   the node's services and their tenants' admin tokens. A host whose address really changed needs that `DELETE` first.
 - CI runs argus-ci's suite rules (`suite-rules.yml` at v1.1.0). The 7 violations already on `dev` are in
   `.suite-rules-baseline.json`, which may only shrink.
+- CI calls argus-ci at its `v1.2.0` release (python-ci and suite-rules). The baseline records the catalogue's two new
+  rules (`cortex-fs-copy`, `data-path-join`); neither has a hit here.
 - The image pins `python:3.11-slim` and uv (0.13.9) by digest (`PYTHON_IMAGE`, `UV_IMAGE` build args), and the
   workflows pin every third-party action to a commit SHA. CI's `dh-shared` job runs the vendored checker only if its
   sha256 matches `DH_SHARED_CHECKER_SHA256` in `ci.yml`; nothing fetched at run time is executed.
