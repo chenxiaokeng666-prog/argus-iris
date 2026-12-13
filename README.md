@@ -99,6 +99,10 @@ uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy polic
 
 On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
 
+[docs/compatibility.md](https://github.com/smk762/argus-iris/blob/dev/docs/compatibility.md) covers Podman, processes outside
+containers, vLLM, llama.cpp and LM Studio, and taking a lease with plain `curl`. When something is wrong,
+[Troubleshooting](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#troubleshooting) goes by the message the dashboard shows.
+
 ## More GPUs and more hosts
 
 One broker watches every GPU, and each GPU is a node. A machine with two cards still runs one agent: list two nodes
