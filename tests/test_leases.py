@@ -361,10 +361,10 @@ def coordinator(app, **kw) -> BrokerCoordinator:
 
 
 async def test_cortex_client_takes_and_releases_a_lease(monkeypatch):
-    monkeypatch.delenv("ARGUS_GPU_BROKER_TOKEN", raising=False)  # the client sends none
+    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "tok")
     broker = broker_with({n: node(n) for n in CONFIG.nodes})
     app = create_app(broker=broker, poll=False)
-    coord = coordinator(app, manifest=MANIFEST)
+    coord = coordinator(app, manifest=MANIFEST, token="tok")
     async with coord.alease(caller="rag-chat", min_vram_mb=0, kind="chat", target="ollama:qwen3:8b") as lease:
         assert (lease.via, lease.node, lease.base_url) == ("broker", "rtx4060", "http://rtx4060:11434")
         rec = broker.leases.leases[lease.lease_id]
@@ -389,13 +389,38 @@ async def test_a_refusal_reads_back_over_http():
     assert (body["state"], body["reason"]) == ("refused", "deadline already passed")
 
 
-def test_routes_and_auth(monkeypatch):
-    monkeypatch.delenv("ARGUS_GPU_BROKER_TOKEN", raising=False)  # the open case must not depend on the shell
+async def test_a_broker_without_a_caller_token_refuses_instead_of_sending_callers_to_the_fallback(monkeypatch):
+    """With ARGUS_GPU_BROKER_TOKEN unset the routes that change something are closed (ADR-0012), and closed is a 4xx:
+    cortex's client raises on it, where a 5xx would quietly run the work through its fallback."""
+    monkeypatch.delenv("ARGUS_GPU_BROKER_TOKEN", raising=False)
     broker = broker_with({n: node(n) for n in CONFIG.nodes})
-    client = TestClient(create_app(broker=broker, poll=False))
+    app = create_app(broker=broker, poll=False)
+    client = TestClient(app)
+    body = {"tenant": "agent-composer", "target": "ollama:qwen3:8b", "vram_mb": 100}
+    tenant = MANIFEST.model_dump(mode="json")
+    for method, path, payload in [
+        ("POST", "/leases", body),
+        ("POST", "/leases/x/heartbeat", {}),
+        ("POST", "/leases/x/release", {}),
+        ("POST", "/tenants", tenant),
+        ("DELETE", "/tenants/agent-composer", None),
+    ]:
+        r = client.request(method, path, json=payload, headers={"Authorization": "Bearer anything"})
+        assert r.status_code == 403 and "ARGUS_GPU_BROKER_TOKEN" in r.json()["detail"], (method, path)
+    assert broker.leases.leases == {} and broker.leases.tenants == {}
+    with pytest.raises(BrokerError):
+        async with coordinator(app, token="anything").alease(
+            caller="rag-chat", min_vram_mb=0, target="ollama:qwen3:8b"
+        ):
+            pass
+
+
+def test_routes_and_auth(monkeypatch):
+    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "tok")
+    broker = broker_with({n: node(n) for n in CONFIG.nodes})
+    client = TestClient(create_app(broker=broker, poll=False), headers={"Authorization": "Bearer tok"})
     body = {"tenant": "agent-composer", "target": "ollama:qwen3:8b", "vram_mb": 100}
 
-    # No token configured: the lease routes are open (the token is optional, DESIGN.md "API").
     status = client.post("/leases", json=body).json()
     assert (status["state"], status["node"], status["lease_version"]) == ("granted", "rtx4060", LEASE_VERSION)
     lid = status["lease_id"]
@@ -413,10 +438,9 @@ def test_routes_and_auth(monkeypatch):
     assert client.post("/tenants", json=MANIFEST.model_dump(mode="json")).json()["changed"] is True
     assert [t["tenant"] for t in client.get("/tenants").json()] == ["agent-composer"]
 
-    # With a token set, a wrong one is a 401: a caller bug cortex's client surfaces instead of falling back.
-    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "tok")
+    # A wrong token is a 401: a caller bug cortex's client surfaces instead of falling back.
     assert client.post("/leases", json=body, headers={"Authorization": "Bearer wrong"}).status_code == 401
-    assert client.post("/leases", json=body).status_code == 401  # and so is none at all
+    assert client.post("/leases", json=body, headers={"Authorization": ""}).status_code == 401  # and so is none
     ok = client.post("/leases", json=body, headers={"Authorization": "Bearer tok"})
     assert ok.status_code == 200
     # Only the tenant is bad, so the 422 is the slug check and not a missing field.

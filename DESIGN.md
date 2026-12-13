@@ -313,7 +313,8 @@ use a GPU.
 The lease and manifest models are `argus_cortex.gpu_wire` (`LeaseRequest`, `LeaseStatus`, `Heartbeat`,
 `HeartbeatReply`, `LeaseRelease` at `lease_version` 1.0; `TenantManifest` at `tenant_version` 1.0), with committed
 schemas `gpu-lease-schema.json` and `gpu-tenant-schema.json`. Iris imports them; it does not define its own. Writes go
-through cortex's `WriteGuard` and take an optional `Authorization: Bearer <ARGUS_GPU_BROKER_TOKEN>`.
+through cortex's `WriteGuard` and need `Authorization: Bearer <ARGUS_GPU_BROKER_TOKEN>`; with that token unset on the
+broker they are refused with 403 (ADR-0012).
 
 | Method | Path | Purpose |
 |---|---|---|

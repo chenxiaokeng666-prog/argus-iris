@@ -12,9 +12,9 @@ need `IRIS_AGENT_TOKEN` and are off while it is unset. They apply only to contai
 `IRIS_AGENT_CONTAINERS`, or, where the host opts in with `IRIS_AGENT_MANAGE_LABEL`, to containers labelled
 `argus.iris.manage=true`. Neither the broker's config nor a registered manifest can widen that.
 
-**The broker (:8120).** Reads are open, except the peer lookup. Lease and tenant routes need `ARGUS_GPU_BROKER_TOKEN`
-only when it is set, so set it. Warm, evict, peer lookup and forgetting a node are refused while it is unset. Browser
-writes from other origins are refused.
+**The broker (:8120).** Reads are open, except the peer lookup. Every route that changes something (leases, tenant
+registration, warm, evict, forgetting a node) and the peer lookup need `ARGUS_GPU_BROKER_TOKEN`, and are refused (403)
+while it is unset (ADR-0012). Browser writes from other origins are refused.
 
 **Two tokens.** Callers' and agents' tokens are separate, so a caller cannot act on containers directly. Announcing a
 node needs the agent token.
