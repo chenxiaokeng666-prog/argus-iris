@@ -451,6 +451,9 @@ class LeaseBook:
         if rec is not None and rec.state == "granted":
             self._beat(rec, now)
             return rec
+        # A queued record being replaced may have an eviction plan in flight: the work is running, so the plan is no
+        # longer for anybody, and its residents must not stay out of every other lease's reach until the task ends.
+        self._evicting.pop(req.resume, None)
         rec = self._record(req, req.resume, now, resumed=True, not_before=None, deadline=None)
         cands, why = self._candidates(rec)  # the work is already running: account for it where it is likeliest
         self._grant(rec, now, cands[0] if cands else None, why=why)
@@ -589,7 +592,14 @@ class LeaseBook:
             self._say(rec, f"evicting {', '.join(v.id.split('/', 1)[1] for v in victims)} on {c.node} for {short} MB")
             reserved[c.node] += rec.vram_mb
             log.info("admission_evicting", lease=rec.lease_id, node=c.node, short_mb=short, residents=ids)
-            self._evict(rec.lease_id, ids)
+            try:
+                self._evict(rec.lease_id, ids)
+            except Exception:  # noqa: BLE001 - a plan that never started has nobody to call evictions_done
+                # Left in _evicting, _serve_queue would skip this lease, and its residents would stay out of every
+                # other plan, until it expired. Drop the plan: the next pass plans again.
+                log.exception("admission_evict_not_started", lease=rec.lease_id, node=c.node, residents=ids)
+                self._evicting.pop(rec.lease_id, None)
+                self._say(rec, f"waiting on {c.node}: the eviction of {', '.join(ids)} could not start")
             return
 
         def still_short(c: Candidate) -> int:
@@ -698,14 +708,19 @@ class LeaseBook:
                 freed -= r.vram_mb
         return victims
 
-    def evictions_done(self, lease_id: str, failed: list[str]) -> None:
-        """The broker finished evicting for *lease_id*; *failed* were not confirmed. Serve the queue again."""
+    def evictions_done(self, lease_id: str, failed: list[str], confirmed: list[str] | None = None) -> None:
+        """The broker finished evicting for *lease_id*: *failed* were not confirmed, *confirmed* were (None: the rest
+        of the plan). A resident in neither was never tried (the lease left the queue, or the task was cancelled) and
+        counts as nothing. Serve the queue again."""
         now = self._clock()
-        for rid in self._evicting.pop(lease_id, set()):
-            outcome = "failed" if rid in failed else "confirmed"
-            self.evictions[(rid.split("/", 1)[0], outcome)] += 1
-            if rid in failed:
-                self._evict_failed[rid] = now
+        plan = self._evicting.pop(lease_id, set())
+        if confirmed is None:
+            confirmed = [rid for rid in plan if rid not in failed]
+        for outcome, rids in (("failed", failed), ("confirmed", confirmed)):
+            for rid in rids:
+                self.evictions[(rid.split("/", 1)[0], outcome)] += 1
+        for rid in failed:
+            self._evict_failed[rid] = now
         self._serve_queue(now)
 
     # --- the life of a lease -------------------------------------------------------------------------------------

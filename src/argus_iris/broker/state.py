@@ -460,7 +460,21 @@ class Broker:
             self._fingerprints.pop(name, None)
             self._crowded.pop(name, None)
             self._last_seen.pop(name, None)
+            self._forget_residents(name)
         return changed
+
+    def _forget_residents(self, node: str) -> None:
+        """Drop what was learnt about a forgotten node's residents. A host announced again under that name may be
+        another machine, with other cards and services: its peaks must not judge room, nor an old warning stay
+        silenced, nor a stop it never made be undone by residency."""
+        prefix = f"{node}/"
+        for ledger in (self.peaks, self.residuals):
+            for rid in [rid for rid in ledger if rid.startswith(prefix)]:
+                del ledger[rid]
+        self._over_warm = {rid for rid in self._over_warm if not rid.startswith(prefix)}
+        services = {s.id for s in self.config.services}
+        for service_id in [sid for sid in self.stopped if sid not in services]:
+            del self.stopped[service_id]
 
     async def refresh(self, name: str) -> NodeState:
         """Poll one node now (after an action, to see its effect) and publish the change. Raises
@@ -517,6 +531,7 @@ class Broker:
         from argus_iris.broker.actions import ActionError, evict_resident  # noqa: PLC0415 - actions imports this module
 
         failed: list[str] = []
+        confirmed: list[str] = []  # what the plan did not reach (lease gone, task cancelled) is neither
         try:
             for i, rid in enumerate(resident_ids):
                 rec = self.leases.leases.get(lease_id)
@@ -536,10 +551,12 @@ class Broker:
                 else:
                     if not result.confirmed:
                         failed.append(rid)
-                    elif result.action == "stop":
+                        continue
+                    confirmed.append(rid)
+                    if result.action == "stop":
                         self.stopped[result.service] = lease_id  # residency starts it again once the room is free
         finally:
-            self.leases.evictions_done(lease_id, failed)
+            self.leases.evictions_done(lease_id, failed, confirmed)
 
     def _publish(self, event: Event) -> None:
         for queue in list(self._subscribers):
