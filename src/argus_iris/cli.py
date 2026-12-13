@@ -65,6 +65,34 @@ def agent(
 
 
 @app.command()
+def token(
+    config: Path = typer.Option(None, "--config", "-c", envvar="IRIS_CONFIG", help="Broker YAML config."),
+) -> None:
+    """Print the caller token the broker generated (IRIS_GENERATE_CALLER_TOKEN=1, ADR-0014), for the dashboard and
+    for callers' ARGUS_GPU_BROKER_TOKEN. Run it where the broker runs: ``docker compose exec broker argus-iris token``."""
+    from argus_iris.broker.caller_token import TokenFileRefused, read_token, token_path  # noqa: PLC0415
+    from argus_iris.broker.config import load_config  # noqa: PLC0415
+
+    path = token_path(load_config(config))
+    if path is None:
+        typer.echo("no state directory (IRIS_STATE_DIR), so no generated token", err=True)
+        raise typer.Exit(1)
+    try:
+        value = read_token(path)
+    except TokenFileRefused as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if value is None:
+        typer.echo(
+            f"no generated token at {path}: the broker makes one at start only with IRIS_GENERATE_CALLER_TOKEN=1 and "
+            "no token set (a token file's or the environment's is used instead)",
+            err=True,
+        )
+        raise typer.Exit(1)
+    typer.echo(value)
+
+
+@app.command()
 def check(
     config: Path = typer.Option(..., "--config", "-c", help="Broker YAML config to validate."),
     policy: Path = typer.Option(None, "--policy", help="Residency policy YAML to validate."),

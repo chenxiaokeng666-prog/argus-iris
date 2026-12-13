@@ -31,7 +31,8 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   mapping, a minimal Docker client, and the allowlisted container actions.
 - `broker/` — `config.py`, `adapters/` (read-only), `state.py` (`Broker`), `leases.py` (`LeaseBook`), `policy.py`,
   `residency.py`, `resident_facts.py` (what residency and the actions both read), `actions.py` (warm/evict),
-  `registry.py` (self-registration), `directory.py` (service directory).
+  `registry.py` (self-registration), `directory.py` (service directory), `caller_token.py` (a standalone broker's
+  generated caller token, ADR-0014).
 - `server/app.py` — the broker API (`[server]` extra, `argus-iris serve`, :8120).
 - `ui/` — the dashboard at `/ui/`: plain HTML and ES modules, no build step, shipped in the wheel. It is a thin
   client over the broker's routes and never computes what the broker decides. `brand/` (from argus-cortex
@@ -39,7 +40,7 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   are copies: **never edit them**, re-copy from a newer sync; CI job `dh-shared` runs the vendored
   `sync-shared.mjs --check` only if its sha256 matches `DH_SHARED_CHECKER_SHA256` in ci.yml, so a re-sync updates
   that too. Colours come from `--dh-*` tokens only.
-- `cli.py` — `argus-iris` (`serve`, `agent`, `check`, `version`).
+- `cli.py` — `argus-iris` (`serve`, `agent`, `check`, `token`, `version`).
 - `.octopus/` — Octopus Deploy (#65): `scripts/` and `runbooks/` read plain env only (the step's inline prelude
   exports them), `terraform/` (the Octopus space), `project/` (Config as Code OCL, written by Octopus).
   `argus-iris check` validates config and policy and lists what needs approval; `IRIS_REPORT_ONLY`
