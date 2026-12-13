@@ -52,7 +52,33 @@ whatever the files say, the manual warm and evict routes answer 403, and `/healt
 enforced rules act through the services' own APIs (Ollama `keep_alive`, argus-http evict and warm), not through the
 agent token. [deploy/broker.staging.compose.yaml](../deploy/broker.staging.compose.yaml) runs one on `:8121`.
 
-### Octopus Deploy
+### Deploying a fleet by hand
+
+A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scripts/) read plain environment variables,
+so they run the same from a shell as from Octopus. On the broker host, from a checkout of the release you deploy:
+
+```bash
+export IRIS_ENV=production IRIS_TAG=0.3.0 HOST_IP=<the LAN address services bind to>
+# Writes /srv/argus-iris/production/{iris,policy}.yaml.next and checks them with the release's own image.
+IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E .octopus/scripts/render-config.sh
+# Swaps the files in and restarts the broker only when something changed.
+sudo -E .octopus/scripts/deploy-broker.sh
+```
+
+`render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
+`deploy-broker.sh`. Tokens can be exported with the rest: `deploy-broker.sh` writes the ones it is given to
+`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Run without any,
+it leaves that file as it is. On each GPU host:
+
+```bash
+IRIS_TAG=0.3.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
+  IRIS_AGENT_TOKEN=<agent token> .octopus/scripts/deploy-agent.sh
+```
+
+It replaces the running agent and waits until it reports that version. `IRIS_ENV=staging` runs the report-only
+broker on `:8121` instead.
+
+### Octopus Deploy (optional)
 
 [.octopus/](../.octopus/README.md) deploys the broker and the agents through Octopus Deploy: a report-only staging
 broker first, then production, with the image pinned per release and runbooks for evict, warm, restart and health.
@@ -174,7 +200,7 @@ sudo install -m 0640 -g 8120 /dev/null /etc/argus/iris/broker.env   # then add N
 
 The file must be root-owned, group `argus` (gid 8120), mode 640, or the broker ignores it (and logs why). The broker
 copies the tokens in at start, so restart it after editing the file. A host without the directory still starts, with
-every token route closed. Octopus writes the file itself ([.octopus/README.md](../.octopus/README.md)). The staging
+every token route closed. `deploy-broker.sh` can write it for you ([Deploying a fleet by hand](#deploying-a-fleet-by-hand)), and does under Octopus. The staging
 broker reads no file.
 
 A standalone broker can make its caller token itself ([ADR-0014](adr/0014-a-standalone-broker-generates-its-own-caller-token.md)).
