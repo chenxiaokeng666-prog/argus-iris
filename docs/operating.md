@@ -147,6 +147,13 @@ copies the tokens in at start, so restart it after editing the file. A host with
 every token route closed. Octopus writes the file itself ([.octopus/README.md](../.octopus/README.md)). The staging
 broker reads no file.
 
+A standalone broker can make its caller token itself ([ADR-0014](adr/0014-a-standalone-broker-generates-its-own-caller-token.md)).
+With `IRIS_GENERATE_CALLER_TOKEN=1`, no caller token set, and a state directory, it writes a random token to
+`<state_dir>/caller-token` (mode 600) on its first start and reads it back on later ones. Print it with
+`argus-iris token` (in compose: `docker compose exec broker argus-iris token`), then enter it in the dashboard and give
+it to callers as `ARGUS_GPU_BROKER_TOKEN`. A token that is set always wins and nothing is written. To rotate it, delete
+the file and restart. `/health` says whether the broker has a caller token (`caller_token`), never what it is.
+
 ### Leases
 
 Callers take leases with the broker coordinator (above). A service target goes to the configured services that serve it, in config order (`ollama-rtx4060` before
