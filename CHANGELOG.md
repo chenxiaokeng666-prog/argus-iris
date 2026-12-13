@@ -4,6 +4,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Added
+
+- The image is published for `linux/arm64` as well as `linux/amd64` (#146), so a Raspberry Pi or an Apple Silicon Mac
+  runs the broker in Docker without emulation. The release checks that the pushed manifest lists both.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

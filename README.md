@@ -113,10 +113,11 @@ uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy polic
 |---|---|---|
 | **Linux** + NVIDIA | yes | yes: tested on Ubuntu with Docker 29, and natively |
 | **Windows** + NVIDIA | yes (Docker Desktop or native) | not tested yet: Docker Desktop with WSL 2 should report VRAM totals, but WSL's NVML hides per-process usage, so attribution comes from the ComfyUI and Ollama APIs only. [Tell us how it goes.](https://github.com/smk762/argus-iris/issues/new/choose) |
-| **macOS** | yes (native) | no NVIDIA GPU, so no agent; a Mac can run the broker for agents on other machines |
+| **macOS** | yes (Docker or native) | no NVIDIA GPU, so no agent; a Mac can run the broker for agents on other machines |
+| **Raspberry Pi** (64-bit) | yes (Docker or native) | no NVIDIA GPU, so no agent: the broker watches agents on other machines |
 | AMD, Intel or Apple GPUs | | not supported: the agent reads NVML (NVIDIA's management library) |
 
-On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
+The image is `linux/amd64` and, from the release after 0.3.0, `linux/arm64`. On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
 
 ## More GPUs and more hosts
 

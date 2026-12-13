@@ -64,3 +64,28 @@ jobs:
           checker=src/argus_iris/ui/vendor/dh/sync-shared.mjs
           echo "$DH_SHARED_CHECKER_SHA256  $checker" | sha256sum --check --strict -
           node "$checker" --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated
+
+  # The image ships for linux/arm64 too (#146). Build it on an arm64 runner and start the standalone broker from
+  # deploy/standalone, so a dependency with no arm64 wheel, or a broker that will not start there, fails here and
+  # not halfway through a release (PyPI publishes before the image).
+  image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # hatch-vcs reads the version from git history
+          persist-credentials: false # .git is in the build context
+      - run: docker build --quiet -t ghcr.io/smk762/argus-iris:ci .
+      - name: The standalone broker starts and serves the dashboard
+        working-directory: deploy/standalone
+        env:
+          IRIS_TAG: ci
+        run: |
+          docker compose up -d --pull never broker
+          trap 'docker compose logs broker; docker compose down -v' EXIT
+          docker compose exec -T broker uname -m | grep -qx aarch64
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8120/health && break; sleep 2; done
+          curl -fsS http://127.0.0.1:8120/health | python3 -c 'import json,sys; h=json.load(sys.stdin); assert h["caller_token"] and h["operator_token"], h'
+          curl -fsS -o /dev/null http://127.0.0.1:8120/ui/
+          docker compose exec -T broker argus-iris token | grep -q .
