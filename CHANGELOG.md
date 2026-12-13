@@ -6,6 +6,19 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- Dashboard first run and modes (#116, #117).
+  - A broker with no nodes says so and links to **Connect → Add a GPU host**, instead of waiting for a first poll
+    that never comes.
+  - A report-only broker shows a `report-only` chip and no warm or evict buttons.
+  - A node's agent problems are worded as what to check, with a link to Troubleshooting: unreachable, no NVIDIA
+    driver, no Docker. The raw error is kept below.
+  - Empty rows say what would appear there.
+  - **Suite** is marked optional, and **Connect** leads with adding ComfyUI, Ollama or another service in `iris.yaml`.
+  - The agent's snapshot carries `docker_error`, and `/nodes` carries `nvml_error` and `docker_error` beside `error`.
+  - The token handling moved to `ui/token.js` (`getToken`, `askToken`, `authedFetch`, `onTokenChange`,
+    `setBrokerToken`) for every view that writes. With `/health`'s `caller_token` (#136) false, the dashboard says it
+    is read-only and hides warm, evict and forget.
+
 - `docs/adr/`: architecture decision records (cortex ADR-0001's MADR format), with an index, cortex's template and ten
   records backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs, accepted (#83).
 - Property-based tests (Hypothesis, #110) for the eviction plan, the fit arithmetic, the queue's order, the policy

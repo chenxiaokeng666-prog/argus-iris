@@ -112,6 +112,8 @@ def compose_node(
         reachable=snapshot is not None,
         last_seen=last_seen,
         error=agent_error or (snapshot.nvml_error if snapshot else None),
+        nvml_error=snapshot.nvml_error if snapshot else None,
+        docker_error=snapshot.docker_error if snapshot else None,
     )
     state.services = [
         ServiceState(
