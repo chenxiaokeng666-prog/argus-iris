@@ -34,8 +34,9 @@ services:
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
       IRIS_POLICY: /etc/argus-iris/policy.yaml
       IRIS_STATE_DIR: /var/lib/argus-iris
-      # No token file: lease routes are open and the dashboard's warm/evict buttons are off. To turn them on, see
-      # docs/operating.md "Tokens".
+      # No token file: the dashboard and every read work, but the routes that change something (leases, tenant
+      # registration, warm, evict) answer 403 until ARGUS_GPU_BROKER_TOKEN is set (ADR-0013). See docs/operating.md
+      # "Tokens".
       ARGUS_ENV_FILE: "off"
 
   agent:  # nosemgrep: service-peer-label standalone install outside the suite: no peer looks it up

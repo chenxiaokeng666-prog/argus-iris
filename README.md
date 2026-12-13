@@ -112,10 +112,10 @@ cp deploy/iris.example.yaml deploy/iris.yaml     # your nodes and services: ever
 docker compose up -d                             # broker and agent on this host; `docker compose up -d iris-agent` elsewhere
 ```
 
-Turning on the dashboard's warm and evict buttons and lease authentication needs tokens. The broker reads them from a
+Leases, tenant registration and the dashboard's warm and evict buttons need tokens. The broker reads them from a
 broker-only file, `/etc/argus/iris/broker.env` (root, group 8120, mode 640), never from its container environment;
-[docs/operating.md "Tokens"](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens) has the two commands. Without that file the broker still starts,
-with lease routes open and manual actions off. Read [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md) before you expose either port: the
+[docs/operating.md "Tokens"](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens) has the two commands. Without that file the broker still starts and
+the dashboard and reads work, but those routes answer 403 (ADR-0013). Read [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md) before you expose either port: the
 agent holds the Docker socket.
 
 ## Read more
