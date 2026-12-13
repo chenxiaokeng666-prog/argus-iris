@@ -283,8 +283,9 @@ admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-
 services. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
 registration; its services stay while their containers exist, since iris may have stopped them, and go when the
 container is removed. Agents announce themselves the same way (`POST /nodes`, with the agent token), so a new GPU host
-needs no broker config. An announcement cannot move a node whose agent is still renewing to another URL (409): the
-node's services and their admin tokens would follow it, so it lapses or is forgotten (`DELETE /nodes/{name}`) first.
+needs no broker config. An announcement cannot move a known node to another URL, lapsed or not (409): the node's
+services and their admin tokens would follow it, and the shared agent token does not say it is the same agent. An
+operator forgets it first (`DELETE /nodes/{name}`, caller token; ADR-0012).
 Starting a registered container still needs that host's consent: its agent's allowlist, or the
 `argus.iris.manage` label where the agent opted in to it (`IRIS_AGENT_MANAGE_LABEL`).
 
