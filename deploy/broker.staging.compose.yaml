@@ -6,7 +6,7 @@
 # - IRIS_REPORT_ONLY=1: every policy rule unenforced and admission observe, whatever the files say. Enforced rules act
 #   through the adapters (Ollama keep_alive, argus-http evict/warm), not the agent token.
 # - No tokens at all: no IRIS_AGENT_TOKEN (no container start/stop), no ARGUS_GPU_BROKER_TOKEN (lease, tenant, warm and
-#   evict routes closed, ADR-0012), no service tokens (reads are open).
+#   evict routes closed, ADR-0013), no service tokens (reads are open).
 # - No argus.peer label: production's directory would otherwise list it as a second `iris`.
 # - Its own container name, port and state volume, so it never replaces or shares production's.
 #

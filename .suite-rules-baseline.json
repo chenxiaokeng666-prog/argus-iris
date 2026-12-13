@@ -30,12 +30,6 @@
  ],
  "entries": [
   {
-   "rule": "admin-fail-open",
-   "path": "src/argus_iris/server/app.py",
-   "text": "if not token:",
-   "count": 1
-  },
-  {
    "rule": "agent-instruction-owners",
    "path": ".cursor/rules/agent-coding-packs.mdc",
    "text": "---",

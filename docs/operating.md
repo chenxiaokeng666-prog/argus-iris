@@ -78,7 +78,10 @@ Neither the broker nor a manifest can widen that.
 
 A new GPU host runs `iris-agent` with `IRIS_AGENT_NODE`, `IRIS_AGENT_TOKEN` and `IRIS_BROKER_URL`. It announces itself
 every minute (`POST /nodes`, authenticated with the agent token) and becomes a node at the address it called from
-(`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one.
+(`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one. An announced node keeps its address,
+lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often without `IRIS_AGENT_URL`), its
+announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). Forgetting needs the caller token
+(`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
 ### Service directory
@@ -150,7 +153,7 @@ Callers take leases with the broker coordinator (above). A service target goes t
 carries that node and its `base_url`. A service also answers the names in its `serves` list, and a registered resident
 answers its own name: argus-echo's XTTS registers on rtx4060 and rtx3090 as `xtts-rtx4060` and `xtts-rtx3090`, so an
 `xtts` lease that does not fit on one goes to the other. The lease and tenant routes require `ARGUS_GPU_BROKER_TOKEN` as a bearer
-token; with it unset on the broker they answer 403, and cortex's client raises instead of leasing (ADR-0012). `GET /leases` lists what is queued or granted (`?all=true` adds the last ten
+token; with it unset on the broker they answer 403, and cortex's client raises instead of leasing (ADR-0013). `GET /leases` lists what is queued or granted (`?all=true` adds the last ten
 minutes' finished leases).
 
 One manual action exists: bring a service back up. If its health check fails, the node's agent starts its container

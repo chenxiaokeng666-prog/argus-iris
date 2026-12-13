@@ -390,7 +390,7 @@ async def test_a_refusal_reads_back_over_http():
 
 
 async def test_a_broker_without_a_caller_token_refuses_instead_of_sending_callers_to_the_fallback(monkeypatch):
-    """With ARGUS_GPU_BROKER_TOKEN unset the routes that change something are closed (ADR-0012), and closed is a 4xx:
+    """With ARGUS_GPU_BROKER_TOKEN unset the routes that change something are closed (ADR-0013), and closed is a 4xx:
     cortex's client raises on it, where a 5xx would quietly run the work through its fallback."""
     monkeypatch.delenv("ARGUS_GPU_BROKER_TOKEN", raising=False)
     broker = broker_with({n: node(n) for n in CONFIG.nodes})

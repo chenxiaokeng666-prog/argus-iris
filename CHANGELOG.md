@@ -36,6 +36,15 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - The local `models.utcnow()` is gone: iris uses argus-cortex's `utc_now()`, the same aware-UTC `datetime` (#86).
 - An announced node whose agent has not renewed within `registration_ttl_s` is lapsed: its registered services get no
   tenant admin token until the agent announces again. `/registry` nodes carry `lapsed`.
+- **Breaking for brokers without `ARGUS_GPU_BROKER_TOKEN`.** The lease routes (`POST /leases`, heartbeat, release)
+  and `POST`/`DELETE /tenants` need the caller token and answer 403 while it is unset on the broker; before, they were
+  open to anyone who reached :8120 (ADR-0013, pack `pack-argus-iris-b306dbd513`). Set the token on the broker and on
+  every caller (`ARGUS_GPU_BROKER_TOKEN`). cortex's client raises `BrokerError` on the 403 instead of falling back.
+  The report-only staging broker, which holds no tokens, now refuses leases and registrations too.
+- **Operators:** an announced node keeps its agent URL even once it has lapsed (ADR-0012, pack
+  `pack-argus-iris-d6b1359fff`). An announcement at another URL is a 409 until `DELETE /nodes/{name}` (caller token)
+  forgets the node. Before, any host holding the shared agent token could take over a lapsed node's name, and with it
+  the node's services and their tenants' admin tokens. A host whose address really changed needs that `DELETE` first.
 - CI runs argus-ci's suite rules (`suite-rules.yml` at v1.1.0). The 7 violations already on `dev` are in
   `.suite-rules-baseline.json`, which may only shrink.
 - The image pins `python:3.11-slim` and uv (0.13.9) by digest (`PYTHON_IMAGE`, `UV_IMAGE` build args), and the

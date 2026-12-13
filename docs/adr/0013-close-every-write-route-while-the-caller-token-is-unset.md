@@ -7,7 +7,7 @@ superseded-by: []
 tags: [security, auth, leases, registration]
 ---
 
-# 0012. Close every route that changes something while the caller token is unset
+# 0013. Close every route that changes something while the caller token is unset
 
 ## Context and problem
 

@@ -33,6 +33,7 @@ The records below were backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs (
 | [0009](0009-build-the-suites-service-directory-from-container-labels.md) | Build the suite's service directory from `argus.peer` container labels, read-only | accepted | 2026-11-23 |
 | [0010](0010-deploy-through-octopus-with-a-report-only-staging-broker.md) | Deploy through Octopus Deploy, staged through a report-only broker that holds no secrets | accepted | 2026-11-27 |
 | [0011](0011-the-broker-reads-its-tokens-from-a-broker-only-file.md) | The broker reads its tokens from a broker-only file, never its container environment or the suite file | proposed | 2026-12-07 |
-| [0012](0012-close-every-write-route-while-the-caller-token-is-unset.md) | Close every route that changes something while the caller token is unset | proposed | 2026-12-13 |
+| [0012](0012-an-announced-node-keeps-its-url-until-it-is-forgotten.md) | An announced node keeps its agent URL until an operator forgets it; a lapse does not free the name | proposed | 2026-12-13 |
+| [0013](0013-close-every-write-route-while-the-caller-token-is-unset.md) | Close every route that changes something while the caller token is unset | proposed | 2026-12-13 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.

@@ -3,7 +3,7 @@
 Serve with ``argus-iris serve`` or ``uvicorn --factory argus_iris.server.app:create_app``. The lease routes are
 DESIGN.md's "API (v1)" with argus-cortex's wire models; admission is :mod:`argus_iris.broker.leases`' (``observe``
 or ``enforce``). Every write passes the shared WriteGuard and needs ``Authorization: Bearer $ARGUS_GPU_BROKER_TOKEN``
-(``check_caller``); with that token unset the broker refuses them (ADR-0012). Test the lease routes with argus-cortex's
+(``check_caller``); with that token unset the broker refuses them (ADR-0013). Test the lease routes with argus-cortex's
 own ``BrokerCoordinator`` over ``httpx.ASGITransport``.
 
 ``/health`` is argus-cortex's ``install_health``: ``ServiceHealth`` plus the broker's own fields through ``extra`` (the
@@ -289,7 +289,7 @@ def create_app(
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     def check_caller(authorization: str | None) -> None:
-        """Every route that changes something needs the caller token, and is closed while it is unset (ADR-0012).
+        """Every route that changes something needs the caller token, and is closed while it is unset (ADR-0013).
         Closed is a 403, not cortex bearer()'s 503: cortex's client reads a 5xx as "broker down" and runs the work
         through its fallback, where a 4xx surfaces the misconfiguration to the caller."""
         token = os.environ.get(config.caller_token_env, "")
@@ -417,7 +417,7 @@ def create_app(
         body: NodeAnnouncement, request: Request, authorization: str | None = Header(default=None)
     ) -> dict:
         """An agent announces its node. Authenticated with the agent token, so only an agent that already holds the
-        secret the broker sends to agents can add one. 409 when the name is held by a live agent at another URL."""
+        secret the broker sends to agents can add one. 409 when the name is held at another URL, lapsed or not."""
         token = os.environ.get(config.agent_token_env, "")
         if not token:
             raise HTTPException(403, f"node announcements are disabled: {config.agent_token_env} is not set")
