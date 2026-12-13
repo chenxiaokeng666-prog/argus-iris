@@ -50,11 +50,30 @@ def test_no_secret_is_passed_through_the_broker_environment() -> None:
     assert not [v for v in env.values() if "${" in str(v)], "the broker environment interpolates host variables"
 
 
+# Variables whose names look secret but hold a switch: their value must be one, never a token.
+SWITCHES = {"IRIS_GENERATE_CALLER_TOKEN": {"0", "1"}}
+
+
 def test_the_standalone_broker_passes_no_secret_either() -> None:
     compose = yaml.safe_load((ROOT / "deploy" / "standalone" / "compose.yaml").read_text())["services"]
     for name, spec in compose.items():
-        leaked = [k for k in spec.get("environment") or {} if any(word in k.upper() for word in SECRET_WORDS)]
+        env = spec.get("environment") or {}
+        leaked = [
+            k
+            for k in env
+            if any(word in k.upper() for word in SECRET_WORDS) and str(env[k]) not in SWITCHES.get(k, set())
+        ]
         assert not leaked, f"standalone {name} puts {leaked} in the container environment"
+        assert "env_file" not in spec, f"standalone {name} reads an env_file into its environment"
+
+
+def test_the_standalone_broker_generates_its_tokens_in_its_state_volume() -> None:
+    """ADR-0014: no broker.env on a standalone install, so the broker makes its tokens in the iris-state volume."""
+    broker = yaml.safe_load((ROOT / "deploy" / "standalone" / "compose.yaml").read_text())["services"]["broker"]
+    env = broker["environment"]
+    assert env["IRIS_GENERATE_CALLER_TOKEN"] == "1"
+    assert env["ARGUS_ENV_FILE"] == "off"
+    assert f"iris-state:{env['IRIS_STATE_DIR']}" in broker["volumes"]
 
 
 def test_the_broker_mounts_only_its_own_secrets_file() -> None:
