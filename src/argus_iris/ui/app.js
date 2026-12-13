@@ -126,7 +126,9 @@ function renderBar(node, state) {
     seg.dataset.tipBody = `${gb(p.mb)} · ${pct(p.mb, L.total_mb)} of ${gb(L.total_mb)}${p.note ? `\n${p.note}` : ""}`;
     seg.append(el("span", { class: "seg-label", text: gb(p.mb) }));
     bar.append(seg);
-    legend.append(el("li", {}, el("span", { class: `sw ${p.cls}`, style: { "--c": p.c ?? "" } }), p.name));
+    // The legend carries each value too: a block a few pixels wide has no hover on a touch screen.
+    legend.append(el("li", {}, el("span", { class: `sw ${p.cls}`, style: { "--c": p.c ?? "" } }), p.name,
+      el("span", { class: "mb", text: gb(p.mb) })));
   }
   bar.setAttribute("aria-label", `${state.name} VRAM, ${gb(L.total_mb)} total: ` + parts.map((p) => `${p.name} ${gb(p.mb)}`).join(", "));
   requestAnimationFrame(() => fitLabels(bar));
