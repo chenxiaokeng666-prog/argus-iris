@@ -75,9 +75,13 @@ Open **http://localhost:8120/ui/**. Within a few seconds you should see:
   `localhost:8188`. Edit [iris.yaml](https://github.com/smk762/argus-iris/blob/dev/deploy/standalone/iris.yaml) to change or remove them, then `docker compose restart broker`.
 - A policy note on each resident, such as *idle-kill in 27m (report-only)*. Nothing is unloaded until you add
   `enforce: true` to a rule in [policy.yaml](https://github.com/smk762/argus-iris/blob/dev/deploy/standalone/policy.yaml).
+- Buttons that change something ask for a token, which the broker made on its first start:
+  `docker compose exec broker argus-iris token` for warm, evict and leases, and
+  `docker compose exec broker argus-iris token --operator` for the **Manage** tab, where you add services and GPU hosts.
 
 Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the broker and agent are doing, and
-`docker compose down` stops both.
+`docker compose down` stops both. The tokens live in the `iris-state` volume with the registrations, so
+`docker compose down -v` deletes them, and the next start makes new ones.
 
 **Without Docker** (Python 3.11+), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
 
@@ -113,10 +117,11 @@ cp deploy/iris.example.yaml deploy/iris.yaml     # your nodes and services: ever
 docker compose up -d                             # broker and agent on this host; `docker compose up -d iris-agent` elsewhere
 ```
 
-Leases, tenant registration and the dashboard's warm and evict buttons need tokens. The broker reads them from a
+Leases, tenant registration and the dashboard's warm and evict buttons need tokens. This broker reads them from a
 broker-only file, `/etc/argus/iris/broker.env` (root, group 8120, mode 640), never from its container environment;
-[docs/operating.md "Tokens"](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens) has the two commands, and the standalone compose file has the lines to uncomment. Without that file the broker still starts and
-the dashboard and reads work, but those routes answer 403 (ADR-0013). Read [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md) before you expose either port: the
+[docs/operating.md "Tokens"](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens) has the two commands. (The standalone compose file
+has the broker generate its own instead.) Without that file the broker still starts and the dashboard and reads
+work, but those routes answer 403 (ADR-0013). Read [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md) before you expose either port: the
 agent holds the Docker socket.
 
 ## Read more
