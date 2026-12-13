@@ -165,13 +165,15 @@ def test_forgetting_the_last_node_clears_the_summary() -> None:
             "const renderRegistry = () => {}, renderSuite = renderRegistry, renderAgents = renderRegistry;",
             "const renderNode = () => summaries.push([...nodes.keys()]);",
             "const renderSummary = () => summaries.push([...nodes.keys()]);",
+            "let emptyShown = 0; const showNoNodes = () => emptyShown++;",
             "const fetch = async (p) => ({ ok: true, json: async () => (p === 'registry' ? { nodes: [] } : []) });",
             body,
-            "loadRegistry().then(() => console.log(JSON.stringify({ nodes: [...nodes.keys()], summaries })));",
+            "loadRegistry().then(() => console.log(JSON.stringify({ nodes: [...nodes.keys()], summaries, emptyShown })));",
         ]
     )
     out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out["nodes"] == [] and out["summaries"] == [[]]
+    assert out["emptyShown"] == 1  # with no node left, the GPUs view says how to add one (#116)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's snippets")
@@ -188,13 +190,14 @@ def test_connect_snippets_keep_the_brokers_path_prefix(page: str, broker: str) -
         [
             f"const location = {{ href: {json.dumps(page)} }};",
             _js_function(src, "const api ="),
-            "const els = {}, $ = (s) => (els[s] ??= {});",
+            "const els = {}, $ = (s) => (els[s] ??= {}), order = ['gpu7'];",
             _js_function(src, "function renderSnippets"),
             "renderSnippets();",
             "console.log(JSON.stringify(Object.values(els).map((e) => e.textContent)));",
         ]
     )
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
-    env, agent = json.loads(res.stdout)
+    env, services, agent = json.loads(res.stdout)
+    assert "node: gpu7," in services  # the iris.yaml example names this broker's first node
     assert f"ARGUS_GPU_BROKER_URL={broker}" in env.splitlines()
     assert f"IRIS_BROKER_URL={broker}" in agent.splitlines()

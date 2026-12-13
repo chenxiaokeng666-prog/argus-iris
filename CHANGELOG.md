@@ -14,6 +14,19 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
   set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
   gains `caller_token` (whether one is set, never the value).
+- Dashboard first run and modes (#116, #117).
+  - A broker with no nodes says so and links to **Connect → Add a GPU host**, instead of waiting for a first poll
+    that never comes.
+  - A report-only broker shows a `report-only` chip and no warm or evict buttons.
+  - A node's agent problems are worded as what to check, with a link to Troubleshooting: unreachable, no NVIDIA
+    driver, no Docker. The raw error is kept below.
+  - Empty rows say what would appear there.
+  - **Suite** is marked optional, and **Connect** leads with adding ComfyUI, Ollama or another service in `iris.yaml`.
+  - The agent's snapshot carries `docker_error`, and `/nodes` carries `nvml_error` and `docker_error` beside `error`.
+  - The token handling moved to `ui/token.js` (`getToken`, `askToken`, `authedFetch`, `onTokenChange`,
+    `setBrokerToken`) for every view that writes. With `/health`'s `caller_token` (#136) false, the dashboard says it
+    is read-only and hides warm, evict and forget.
+
 - `docs/adr/`: architecture decision records (cortex ADR-0001's MADR format), with an index, cortex's template and ten
   records backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs, accepted (#83).
 - Property-based tests (Hypothesis, #110) for the eviction plan, the fit arithmetic, the queue's order, the policy
@@ -22,6 +35,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   `croniter` are dev dependencies only.
 
 ### Changed
+
+- ADR-0012 (an announced node keeps its agent URL until an operator forgets it) is accepted (#131).
+- `/registry` shows a node's last refused announcement (`refused`: the URL it came from, when, and how many), so a
+  host whose address changed is seen as the cause of its lapse without reading the logs (#131).
 
 - **Breaking for hand-run brokers.** The broker's tokens no longer reach it through its container environment or the
   suite file (ADR-0011, audit packs `pack-argus-iris-197a605726`, `pack-argus-iris-615931fc82`).

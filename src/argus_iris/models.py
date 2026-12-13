@@ -95,6 +95,8 @@ class NodeSnapshot(BaseModel):
     host: HostMemory | None = None
     containers: list[ContainerMemory] = Field(default_factory=list)
     nvml_error: str | None = None
+    # Why the agent could not read Docker this poll (the socket missing, say): GPU processes then have no container.
+    docker_error: str | None = None
     # Every container on the host. None from an agent too old to list them (or while Docker is unreachable).
     inventory: list[ContainerEntry] | None = None
 
@@ -193,7 +195,10 @@ class NodeState(BaseModel):
     agent_url: str
     reachable: bool
     last_seen: datetime | None = None
-    error: str | None = None
+    error: str | None = None  # the agent unreachable, else its NVML error
+    # What the agent reports it cannot read, apart: the dashboard words each one as what to check.
+    nvml_error: str | None = None
+    docker_error: str | None = None
     gpu: GpuInfo | None = None
     host: HostMemory | None = None
     ledger: NodeLedger | None = None
