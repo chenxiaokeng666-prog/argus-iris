@@ -295,6 +295,24 @@ def test_example_config_loads() -> None:
     load_config(Path(__file__).parent.parent / "deploy" / "iris.example.yaml")
 
 
+def test_standalone_example_matches_its_compose_file() -> None:
+    """The README quickstart's three files (deploy/standalone) agree: the node is the agent's, at the agent's port,
+    and nothing is enforced."""
+    import yaml  # noqa: PLC0415
+
+    from argus_iris.broker.policy import load_policy  # noqa: PLC0415
+
+    root = Path(__file__).parent.parent / "deploy" / "standalone"
+    cfg = load_config(root / "iris.yaml")
+    agent = yaml.safe_load((root / "compose.yaml").read_text())["services"]["agent"]["environment"]
+    assert cfg.admission == "observe"
+    assert list(cfg.nodes) == [agent["IRIS_AGENT_NODE"]]
+    assert cfg.nodes[agent["IRIS_AGENT_NODE"]].agent_url == "http://127.0.0.1:9110"
+    assert agent["IRIS_AGENT_PORT"] == "${IRIS_AGENT_PORT:-9110}"
+    policy = load_policy(root / "policy.yaml")
+    assert policy.residents and not any(r.enforce for r in policy.residents)
+
+
 def test_parse_health_reads_the_resident_contract() -> None:
     from argus_iris.broker.adapters.http import parse_health
 

@@ -4,6 +4,9 @@ What runs where, and on which GPUs and workloads: [compatibility.md](compatibili
 
 ## Run
 
+One machine with one GPU needs none of this: [deploy/standalone/](../deploy/standalone/compose.yaml) runs the broker
+and an agent from the published image (the README's quickstart).
+
 For the compose files, copy [deploy/.env.example](../deploy/.env.example) to `deploy/.env` and fill in the host's
 section.
 
