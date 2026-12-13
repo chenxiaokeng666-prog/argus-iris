@@ -112,6 +112,19 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- Operator entries (release review of #144):
+  - An operator service on an announced node now survives a broker restart.
+  - An operator node may no longer take an announced node's name. That returns 409, as an announcement may not
+    move a held node (ADR-0012).
+  - The agent token goes to an operator node only after an agent holding it has announced from that node's URL. Until
+    then, container actions there are refused with what to do (ADR-0015).
+  - Forgetting an announced node that operator services still use is refused (409).
+  - A node whose agent URL changes forgets the old machine's peaks and stops.
+  - The probe fails a malformed URL at the parse step instead of answering 500, and counts a redirect as a failure,
+    since iris follows none.
+  - Editing a service or node in **Manage** keeps a base URL's path and leaves out the scheme's default port.
+  - A token file that is not text is refused instead of stopping the broker at start.
+
 - Admission's eviction bookkeeping: a plan cut short (its lease left the queue, or the task was cancelled) no longer
   counts residents it never reached as confirmed evictions; an evict callback that raises no longer leaves its lease
   skipped by every pass until it expires; and a resume of a queued lease drops that lease's eviction plan. Packs

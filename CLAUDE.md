@@ -12,8 +12,9 @@ It decides whether a GPU job may start now, on which node, and what must be unlo
 ## Argus suite
 <!-- argus-suite: keep this block; argus-ci checks for it -->
 This repo is part of the Argus suite. The suite map below lists every sibling and what it owns; check it before
-building something a sibling may already do. **On every release, update this repo's row and capabilities in
-argus-cortex's SUITE.md** (a PR to argus-cortex in the same release).
+building something a sibling may already do. **A release that changes this repo's Kind or Port, or what it owns in
+SUITE.md's "Need it? Use it", updates argus-cortex's SUITE.md** (a PR to argus-cortex in the same release), as
+SUITE.md's own "Keep it current" says. Other releases leave it alone.
 
 @../argus-core/SUITE.md
 

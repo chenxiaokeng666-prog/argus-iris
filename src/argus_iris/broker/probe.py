@@ -118,12 +118,16 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
     timeout_s = min(max(timeout_s, 0.1), MAX_TIMEOUT_S)
     container = in_container()
     out = ProbeResult(url=url, ok=False, steps=[], in_container=container)
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        host_ok = bool(host) and host.isprintable() and not any(c.isspace() for c in host)
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        parts, host, host_ok = None, None, False
+    if parts is None or parts.scheme not in ("http", "https") or not host_ok or parts.username or parts.password:
         out.steps.append(Step(step="parse", ok=False, detail="an http(s) URL with a host and no credentials"))
         out.hints.append(Hint(problem="Not a URL iris can use.", try_=["Write it as http://<address>:<port>"]))
         return out
-    host = parts.hostname
     try:
         port = parts.port or (443 if parts.scheme == "https" else 80)
     except ValueError:
@@ -134,7 +138,7 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
     loop = asyncio.get_running_loop()
     try:
         infos = await asyncio.wait_for(loop.getaddrinfo(host, port, type=socket.SOCK_STREAM), timeout_s)
-    except (TimeoutError, OSError) as exc:
+    except (TimeoutError, OSError, ValueError) as exc:  # ValueError, UnicodeError: a host no resolver accepts
         out.steps.append(Step(step="resolve", ok=False, detail=f"{host} does not resolve: {exc}"))
         tries = ["Use the machine's IP address instead of its name"]
         if container:
@@ -203,7 +207,7 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
     with contextlib.suppress(ValueError):
         body = resp.json()
         out.health_contract = isinstance(body, dict) and "status" in body
-    ok = resp.status_code < 400
+    ok = 200 <= resp.status_code < 300  # iris's adapters follow no redirect and raise on 3xx
     out.steps.append(Step(step="http", ok=ok, detail=f"HTTP {resp.status_code}"))
     if resp.status_code in (401, 403):
         out.hints.append(

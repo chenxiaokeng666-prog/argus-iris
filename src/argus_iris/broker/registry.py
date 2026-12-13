@@ -160,6 +160,10 @@ class Registry:
         self.file_nodes = dict(self.config.nodes)
         self.operator_services: dict[str, OperatorService] = {}
         self.operator_nodes: dict[str, NodeConfig] = {}
+        # Operator nodes whose agent proved it holds the agent token by announcing from the node's own URL. Only
+        # these, the config file's and announced nodes are sent the agent token (ADR-0015: an entry must not send an
+        # existing secret to a new host). Not saved: agents announce again within their renewal interval.
+        self.verified_operator_nodes: set[str] = set()
         self._configured_fp: list[str] = []
         self._combine()
 
@@ -182,9 +186,19 @@ class Registry:
             raise RegistrationError(f"node name {name!r} must match {NODE_NAME.pattern}")
         if name in self.file_nodes:
             raise OperatorConflict(f"node {name!r} is in the config file")
+        if name in self.announced:
+            # As an announcement may not move a held node (ADR-0012), an operator may not take one over: its tenants'
+            # services, admin tokens included, would follow the name to the new address.
+            raise OperatorConflict(
+                f"node {name!r} was announced by its agent at {self.announced[name].agent_url}: "
+                f"forget it first (DELETE /nodes/{name}) or pick another name"
+            )
         node = node.model_copy(update={"agent_url": _agent_url(node.agent_url)})
-        status = "changed" if name in self.operator_nodes else "added"
-        self.announced.pop(name, None)
+        old = self.operator_nodes.get(name)
+        status = "changed" if old else "added"
+        if old is None or old.agent_url != node.agent_url:
+            self.verified_operator_nodes.discard(name)
+            self.refused.pop(name, None)
         self.operator_nodes[name] = node
         self._combine()
         self.save()
@@ -198,6 +212,7 @@ class Registry:
         if using:
             raise OperatorConflict(f"node {name!r} still has operator services: {', '.join(using)}")
         del self.operator_nodes[name]
+        self.verified_operator_nodes.discard(name)
         self.config.nodes.pop(name, None)
         self.inventory.pop(name, None)
         self._combine()
@@ -314,6 +329,9 @@ class Registry:
             raise RegistrationError(f"node name {name!r} is not a slug")
         agent_url = _agent_url(agent_url)
         if name in self.configured_nodes:
+            op = self.operator_nodes.get(name)
+            if name not in self.file_nodes and op is not None and op.agent_url == agent_url:
+                self.verified_operator_nodes.add(name)
             return "configured"
         if not self.config.register_nodes:
             raise RegistrationError("this broker does not take announced nodes (register_nodes: false)")
@@ -342,16 +360,29 @@ class Registry:
         return "changed" if was else "added"
 
     def forget_node(self, name: str) -> bool:
+        """Forget an announced node. :class:`OperatorConflict` while operator services sit on it, as for an operator
+        node: they would point at a node that no longer exists."""
         if name in self.configured_nodes:
             return False  # the config file's, whatever an agent announced
-        if self.announced.pop(name, None) is None:
+        if name not in self.announced:
             return False
+        using = sorted(s.id for s in self.operator_services.values() if s.node == name)
+        if using:
+            raise OperatorConflict(f"node {name!r} still has operator services: {', '.join(using)}")
+        del self.announced[name]
         self.config.nodes.pop(name, None)
         self.inventory.pop(name, None)
         self.refused.pop(name, None)
         log.info("node_forgotten", node=name)
         self.save()
         return True
+
+    def agent_token_allowed(self, name: str) -> bool:
+        """Whether the broker may send the agent token to node *name*'s agent: a config-file or announced node, or an
+        operator node whose agent announced from that URL (ADR-0015)."""
+        if name in self.file_nodes or (name in self.announced and name not in self.operator_nodes):
+            return True
+        return name in self.verified_operator_nodes
 
     def _apply_nodes(self) -> None:
         for name, node in self.announced.items():
@@ -692,6 +723,7 @@ class Registry:
             except (TypeError, ValueError, ValidationError) as exc:
                 log.warning("operator_node_skipped", node=n, error=str(exc)[:300])
         self._combine()
+        self._apply_nodes()  # announced nodes too: an operator service may sit on one
         for i, row in (operator.get("services") or {}).items():
             try:
                 svc = OperatorService.model_validate(row["service"])
