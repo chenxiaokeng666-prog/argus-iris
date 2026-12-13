@@ -273,10 +273,11 @@ async def test_docker_error_clears_once_docker_recovers(host) -> None:
     )
     await agent.poll_once()
     assert agent.docker_error and "HTTP 500" in agent.docker_error
+    assert agent.snapshot.docker_error == agent.docker_error  # the broker reads it from the snapshot
 
     down = False
     await agent.poll_once()
-    assert agent.docker_error is None
+    assert agent.docker_error is None and agent.snapshot.docker_error is None
 
 
 async def test_inventory_lists_every_container_with_ports_and_management(host) -> None:
