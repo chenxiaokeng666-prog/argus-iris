@@ -1,0 +1,121 @@
+// Broker tokens, for every view that changes something.
+//
+// Two kinds, each entered once per browser tab and kept in that tab's sessionStorage only:
+//   caller   — ARGUS_GPU_BROKER_TOKEN: warm, evict, forget (and the lease routes).
+//   operator — IRIS_OPERATOR_TOKEN: the Manage tab's /operator routes. The caller token cannot edit config.
+// Whether the broker has each one comes from /health (`caller_token`, `operator_token`): without it the routes of that
+// kind answer 403, so views hide their actions instead of offering buttons that cannot work.
+
+const KINDS = {
+  caller: {
+    key: "iris-broker-token",
+    title: "Broker token",
+    help: "Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a bearer token.",
+  },
+  operator: {
+    key: "iris-operator-token",
+    title: "Operator token",
+    help: "Changing nodes and services sends <code>IRIS_OPERATOR_TOKEN</code> as a bearer token " +
+      "(<code>argus-iris token --operator</code> prints it).",
+  },
+};
+const STORED = " It is kept in this tab's session storage only.";
+
+const kindOf = (kind) => {
+  if (!KINDS[kind]) throw new Error(`unknown token kind: ${kind}`);
+  return KINDS[kind];
+};
+const listeners = { caller: new Set(), operator: new Set() };
+const brokerHas = { caller: null, operator: null }; // null until /health says
+
+const read = (kind) => {
+  const { key } = kindOf(kind); // outside the try: an unknown kind is a bug, not blocked storage
+  try { return sessionStorage.getItem(key); } catch { return null; }
+};
+const write = (kind, v) => {
+  const { key } = kindOf(kind);
+  try { v ? sessionStorage.setItem(key, v) : sessionStorage.removeItem(key); } catch { /* storage blocked */ }
+};
+const stateOf = (kind) => ({ kind, token: Boolean(read(kind)), broker: brokerHas[kind] });
+const notify = (kind) => { for (const fn of listeners[kind]) fn(stateOf(kind)); };
+
+/** The token of `kind` this tab holds, or null. */
+export const getToken = (kind = "caller") => read(kind) || null;
+
+/** Forget this tab's token of `kind`. */
+export function clearToken(kind = "caller") { write(kind, null); notify(kind); }
+
+/** Whether the broker has a token of `kind`: true, false, or null while unknown. */
+export const brokerAcceptsWrites = (kind = "caller") => (kindOf(kind), brokerHas[kind]);
+
+/**
+ * Record what /health said about one kind (`caller_token` or `operator_token`). An older broker that does not say
+ * counts as true for the caller token (its routes predate the flag) and false for the operator token (no such routes).
+ */
+export function setBrokerToken(has, kind = "caller") {
+  kindOf(kind);
+  brokerHas[kind] = has ?? kind === "caller";
+  notify(kind);
+}
+
+/** Call `fn({kind, token, broker})` now and whenever either changes for `kind`. Returns an unsubscribe function. */
+export function onTokenChange(fn, kind = "caller") {
+  kindOf(kind);
+  listeners[kind].add(fn);
+  fn(stateOf(kind));
+  return () => listeners[kind].delete(fn);
+}
+
+// ---------- the dialog (index.html #token-dialog), shared by both kinds ----------
+const dlg = document.getElementById("token-dialog");
+const input = document.getElementById("token-input");
+let pending = null; // { kind, resolve }
+
+/**
+ * Open the token dialog for `kind`. `label` replaces the default explanation (HTML from this codebase, never from a
+ * response). Resolves to the saved token, or null if it was cancelled or cleared.
+ */
+export function askToken(kind = "caller", { label } = {}) {
+  const k = kindOf(kind);
+  if (pending) pending.resolve(null); // a second ask replaces the first
+  document.getElementById("token-title").textContent = k.title;
+  document.getElementById("token-help").innerHTML = (label ?? k.help) + STORED;
+  input.value = read(kind) ?? "";
+  dlg.returnValue = "";
+  if (!dlg.open) dlg.showModal();
+  return new Promise((resolve) => (pending = { kind, resolve }));
+}
+
+document.getElementById("token-clear").addEventListener("click", () => {
+  input.value = "";
+  if (pending) clearToken(pending.kind);
+  dlg.close("");
+});
+document.getElementById("token-form").addEventListener("submit", (e) => {
+  if (e.submitter?.value !== "save" || !pending) return;
+  const v = input.value.trim();
+  if (v) write(pending.kind, v);
+});
+dlg.addEventListener("close", () => {
+  if (!pending) return;
+  const { kind, resolve } = pending;
+  pending = null;
+  const v = dlg.returnValue === "save" ? read(kind) : null;
+  dlg.returnValue = "";
+  resolve(v);
+  notify(kind);
+});
+
+/**
+ * fetch() with the bearer token of `kind`. Asks for it first when this tab has none, and forgets it on a 401 (wrong
+ * token). Resolves to the Response, or null when the person cancelled the dialog.
+ */
+export async function authedFetch(url, init = {}, { kind = "caller" } = {}) {
+  const token = read(kind) || (await askToken(kind));
+  if (!token) return null;
+  const headers = new Headers(init.headers);
+  headers.set("Authorization", `Bearer ${token}`);
+  const res = await fetch(url, { ...init, headers });
+  if (res.status === 401) clearToken(kind);
+  return res;
+}
