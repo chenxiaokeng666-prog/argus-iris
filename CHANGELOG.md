@@ -4,6 +4,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
 ### Added
 
 - The dashboard's **Manage** tab adds, edits and removes services and GPU hosts (the `/operator` routes) with the
@@ -12,7 +14,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - `deploy/standalone/`: one machine, one GPU, ComfyUI and Ollama, from the published image with nothing to clone or
   build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
   `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
-  leads with it, says who iris is for and which platforms it runs on, and links `dev` instead of `main` (#115).
+  leads with it, for Linux and macOS and in PowerShell for Windows, and says who iris is for and which platforms it
+  runs on (#115). The quickstart downloads its files from `main`, the latest release, so they match the `latest` image
+  they pull; the README's other links go to `dev`.
 - Operators can add, change and remove services and nodes over the API (`/operator/…`, ADR-0015), kept in the state
   directory beside registrations; the config file still wins. `POST /operator/probe` says whether the broker reaches an
   address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).
