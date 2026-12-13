@@ -18,7 +18,11 @@ except ModuleNotFoundError as exc:
         "pip install 'argus-iris[server,cli]' (broker) or 'argus-iris[agent,cli]' (node agent)"
     ) from None
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help="VRAM-aware GPU lease broker for the Argus suite.")
+app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    help="VRAM-aware GPU lease broker: share NVIDIA cards between GPU services.",
+)
 
 
 @app.command()

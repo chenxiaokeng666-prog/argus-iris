@@ -1,0 +1,65 @@
+# argus-iris on one machine: the broker, its dashboard and an agent for this machine's GPU, from the published image.
+# Nothing to clone or build. In a directory holding this file, iris.yaml and policy.yaml:
+#
+#   docker compose up -d          # then open http://localhost:8120/ui/
+#   docker compose logs -f        # what the broker and agent say
+#   docker compose down           # stop (add -v to forget registrations)
+#
+# Both containers use the host's network, so "localhost" in iris.yaml is this machine: an Ollama or ComfyUI listening on
+# 127.0.0.1 is reachable as it is. Both listen on 127.0.0.1 only. Reaching the agent's port is host access (it holds the
+# Docker socket), so read SECURITY.md before setting IRIS_BIND to a LAN address.
+#
+# Needs an NVIDIA GPU, its driver and the NVIDIA Container Toolkit (Linux), or Docker Desktop with the WSL 2 backend
+# and host networking turned on (Windows). README.md "Platforms" says what each OS gets.
+
+name: iris
+
+x-image: &image ghcr.io/smk762/argus-iris:${IRIS_TAG:-latest}
+
+services:
+  broker:
+    image: *image
+    command: ["argus-iris", "serve"]
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./iris.yaml:/etc/argus-iris/iris.yaml:ro
+      - ./policy.yaml:/etc/argus-iris/policy.yaml:ro
+      - iris-state:/var/lib/argus-iris        # registrations, across restarts
+    environment:
+      IRIS_HOST: ${IRIS_BIND:-127.0.0.1}
+      IRIS_PORT: ${IRIS_PORT:-8120}
+      IRIS_CONFIG: /etc/argus-iris/iris.yaml
+      IRIS_POLICY: /etc/argus-iris/policy.yaml
+      IRIS_STATE_DIR: /var/lib/argus-iris
+      # No token file: lease routes are open and the dashboard's warm/evict buttons are off. To turn them on, see
+      # docs/operating.md "Tokens".
+      ARGUS_ENV_FILE: "off"
+
+  agent:
+    image: *image
+    command: ["argus-iris", "agent"]
+    user: root                    # it reads the Docker socket, whose group differs from host to host
+    restart: unless-stopped
+    network_mode: host
+    pid: host                     # NVML reports host PIDs
+    cgroup: host                  # to map a GPU process to its container
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro   # container names for GPU processes; read-only: no actions
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+    environment:
+      IRIS_AGENT_HOST: ${IRIS_BIND:-127.0.0.1}
+      IRIS_AGENT_PORT: ${IRIS_AGENT_PORT:-9110}
+      IRIS_AGENT_NODE: gpu0       # must match the node name in iris.yaml
+      IRIS_AGENT_GPU: "0"         # the NVML index of the GPU (nvidia-smi -L); one agent per GPU
+      NVIDIA_DRIVER_CAPABILITIES: utility,compute
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility, compute]
+
+volumes:
+  iris-state: {}

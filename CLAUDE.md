@@ -4,7 +4,7 @@ Guidance for AI agents working in this repo. Human-facing usage lives in [README
 
 ## What this is
 
-VRAM-aware GPU lease broker for the Argus suite: priorities, schedules, keepalive and idle-kill across GPU nodes
+VRAM-aware GPU lease broker for homelabs and small GPU fleets: priorities, schedules, keepalive and idle-kill across NVIDIA cards, standalone or in the Argus suite
 
 It decides whether a GPU job may start now, on which node, and what must be unloaded first. It does not run the work. **[DESIGN.md](DESIGN.md) is the plan the first releases build to; read it before changing anything.** The decisions behind its rules are
 [docs/adr/](docs/adr/README.md): a change that makes or reverses one cites or adds an ADR (cortex ADR-0001). The client (`BrokerCoordinator`) and the lease and tenant-manifest wire models live in argus-cortex's `gpu` module, so callers and broker share one definition.

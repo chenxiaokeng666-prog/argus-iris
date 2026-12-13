@@ -6,6 +6,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- `deploy/standalone/`: one machine, one GPU, ComfyUI and Ollama, from the published image with nothing to clone or
+  build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
+  `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
+  leads with it, says who iris is for and which platforms it runs on, and links `dev` instead of `main` (#115).
+
 - `docs/adr/`: architecture decision records (cortex ADR-0001's MADR format), with an index, cortex's template and ten
   records backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs, accepted (#83).
 - Property-based tests (Hypothesis, #110) for the eviction plan, the fit arithmetic, the queue's order, the policy
@@ -15,6 +20,7 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- The package description and `argus-iris --help` no longer say iris is only for the Argus suite (#118).
 - **Breaking for hand-run brokers.** The broker's tokens no longer reach it through its container environment or the
   suite file (ADR-0011, audit packs `pack-argus-iris-197a605726`, `pack-argus-iris-615931fc82`).
   `deploy/broker.compose.yaml` passes no `ARGUS_GPU_BROKER_TOKEN`, `IRIS_AGENT_TOKEN`, `ARGUS_ADMIN_TOKEN` or

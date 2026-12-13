@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/smk762/argus-iris/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/smk762/argus-iris/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/argus-iris)](https://pypi.org/project/argus-iris/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/smk762/argus-iris/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/smk762/argus-iris/blob/dev/LICENSE)
 [![dragonhound.dev](https://img.shields.io/badge/dragonhound.dev-argus--iris-1d5f74)](https://dragonhound.dev/packages/iris/)
 [![Docs](https://img.shields.io/badge/docs-docs.dragonhound.dev-2a4a7a)](https://docs.dragonhound.dev/packages/iris/)
 [![Live demo](https://img.shields.io/badge/live_demo-iris.dragonhound.dev-8f6210)](https://iris.dragonhound.dev/)
@@ -14,7 +14,17 @@ on which node, and which idle model must be unloaded first. It never runs the wo
 **[Try the guided demo](https://iris.dragonhound.dev)**: the published broker and its real dashboard, replayed on simulated
 cards ([how it was recorded](https://github.com/smk762/argus-iris-demo#how-it-was-recorded)).
 
-[![The demo: a guided tour beside the dashboard, with a batch job running, a training job queued and an interactive job granted ahead of it](https://raw.githubusercontent.com/smk762/argus-iris/main/docs/demo.png)](https://iris.dragonhound.dev)
+[![The demo: a guided tour beside the dashboard, with a batch job running, a training job queued and an interactive job granted ahead of it](https://raw.githubusercontent.com/smk762/argus-iris/dev/docs/demo.png)](https://iris.dragonhound.dev)
+
+## Who this is for
+
+You have one to a few NVIDIA cards and more GPU services than they can hold at once: ComfyUI, Ollama, a speech model,
+an occasional training run. iris shows what each one holds, unloads what has sat idle, and can make a job wait,
+or go to another card, instead of crashing into an out-of-memory error.
+
+It runs **standalone**: one machine, one GPU, no other software needed. It is also the GPU broker of the
+[Argus suite](https://dragonhound.dev/#suite), whose services take leases through the
+[argus-cortex](https://github.com/smk762/argus-cortex) client, but you don't need the suite to use it.
 
 ```
  callers (argus-cortex client)          dashboard          Prometheus
@@ -42,28 +52,78 @@ cards ([how it was recorded](https://github.com/smk762/argus-iris-demo#how-it-wa
 - **Finds services itself.** Services register with a URL and a token; the node agents' container inventory says where
   they run. A caller can never name a host for the broker to contact.
 
-## Try it
+## Quickstart: one machine, one GPU
 
-You need Docker with the NVIDIA container runtime, and Compose.
+Five minutes, nothing to clone or build. You need an NVIDIA GPU and Docker with the
+[NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+(check: `docker run --rm --gpus all ubuntu nvidia-smi`).
+
+```bash
+mkdir iris && cd iris
+for f in compose.yaml iris.yaml policy.yaml; do
+  curl -fsSLO https://raw.githubusercontent.com/smk762/argus-iris/dev/deploy/standalone/$f
+done
+docker compose up -d
+```
+
+Open **http://localhost:8120/ui/**. Within a few seconds you should see:
+
+- **gpu0** with your card's name, its VRAM split into what each service holds, and what is still free.
+- **Residents**: what is loaded on the card. ComfyUI and Ollama models appear by name, and any other GPU process in a
+  Docker container by its container name.
+- **Services**: ComfyUI and Ollama, up or down. Ollama is expected on `localhost:11434` and ComfyUI on
+  `localhost:8188`. Edit [iris.yaml](https://github.com/smk762/argus-iris/blob/dev/deploy/standalone/iris.yaml) to change or remove them, then `docker compose restart broker`.
+- A policy note on each resident, such as *idle-kill in 27m (report-only)*. Nothing is unloaded until you add
+  `enforce: true` to a rule in [policy.yaml](https://github.com/smk762/argus-iris/blob/dev/deploy/standalone/policy.yaml).
+
+Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the broker and agent are doing, and
+`docker compose down` stops both.
+
+**Without Docker** (Python 3.11+), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
+
+```bash
+IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
+uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml      # broker + dashboard, :8120
+```
+
+`pip install 'argus-iris[server,agent,cli]'` works too.
+
+## Platforms
+
+| | Broker and dashboard | GPU agent |
+|---|---|---|
+| **Linux** + NVIDIA | yes | yes: tested on Ubuntu with Docker 29, and natively |
+| **Windows** + NVIDIA | yes (Docker Desktop or native) | not tested yet: Docker Desktop with WSL 2 should report VRAM totals, but WSL's NVML hides per-process usage, so attribution comes from the ComfyUI and Ollama APIs only. [Tell us how it goes.](https://github.com/smk762/argus-iris/issues/new/choose) |
+| **macOS** | yes (native) | no NVIDIA GPU, so no agent; a Mac can run the broker for agents on other machines |
+| AMD, Intel or Apple GPUs | | not supported: the agent reads NVML (NVIDIA's management library) |
+
+On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
+
+## More GPUs and more hosts
+
+Every GPU gets its own agent, and one broker watches them all. A machine with two cards runs two agents
+(`IRIS_AGENT_GPU=0` and `IRIS_AGENT_GPU=1`, each with its own node name and port). For another host, the
+repository's [compose.yaml](https://github.com/smk762/argus-iris/blob/dev/compose.yaml) runs the broker and that host's agent with addresses on your LAN:
 
 ```bash
 git clone https://github.com/smk762/argus-iris && cd argus-iris
 cp deploy/.env.example deploy/.env               # set IRIS_AGENT_NODE, IRIS_AGENT_TOKEN and HOST_IP (this host's LAN IP)
-cp deploy/iris.example.yaml deploy/iris.yaml     # set your nodes and services
-docker compose build && docker compose up -d     # broker and agent on this host
+cp deploy/iris.example.yaml deploy/iris.yaml     # your nodes and services: every setting, explained
+docker compose up -d                             # broker and agent on this host; `docker compose up -d iris-agent` elsewhere
 ```
 
-Open `http://<HOST_IP>:8120/ui/`. Ports bind to localhost unless `HOST_IP` is set. Read [SECURITY.md](https://github.com/smk762/argus-iris/blob/main/SECURITY.md) before exposing either port: the agent holds the
-Docker socket.
-
-Or from PyPI: `pip install 'argus-iris[server,cli]'` for the broker, `pip install 'argus-iris[agent,cli]'` for a node.
+Turning on the dashboard's warm and evict buttons and lease authentication needs tokens. The broker reads them from a
+broker-only file, `/etc/argus/iris/broker.env` (root, group 8120, mode 640), never from its container environment;
+[docs/operating.md "Tokens"](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#tokens) has the two commands. Without that file the broker still starts,
+with lease routes open and manual actions off. Read [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md) before you expose either port: the
+agent holds the Docker socket.
 
 ## Read more
 
-- [DESIGN.md](https://github.com/smk762/argus-iris/blob/main/DESIGN.md): the problem, admission, scheduling and eviction, and what is built or still planned.
-- [docs/operating.md](https://github.com/smk762/argus-iris/blob/main/docs/operating.md): deployment, adding services and GPU hosts, leases, the service directory.
-- [.octopus/](https://github.com/smk762/argus-iris/blob/main/.octopus/README.md): deploying with Octopus Deploy, staging first, with runbooks. The write-up: [Moving a GPU broker from hand-run compose to Octopus Deploy](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/).
-- [SECURITY.md](https://github.com/smk762/argus-iris/blob/main/SECURITY.md): what each port can do, and how it is guarded.
+- [DESIGN.md](https://github.com/smk762/argus-iris/blob/dev/DESIGN.md): the problem, admission, scheduling and eviction, and what is built or still planned.
+- [docs/operating.md](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md): deployment, adding services and GPU hosts, leases, the service directory.
+- [.octopus/](https://github.com/smk762/argus-iris/blob/dev/.octopus/README.md): deploying with Octopus Deploy, staging first, with runbooks. The write-up: [Moving a GPU broker from hand-run compose to Octopus Deploy](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/).
+- [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md): what each port can do, and how it is guarded.
 
 ## Develop
 
@@ -75,6 +135,9 @@ make lint
 
 The version comes from git tags (`hatch-vcs`). CI and release use the shared
 [argus-ci](https://github.com/smk762/argus-ci) workflows; a `v*` tag publishes to PyPI and GHCR.
+
+Bug reports, questions and ideas are welcome in [issues](https://github.com/smk762/argus-iris/issues). Pull requests
+target the `dev` branch.
 
 iris is part of the [Argus suite](https://dragonhound.dev/#suite). The client and wire models live in
 [argus-cortex](https://github.com/smk762/argus-cortex).
