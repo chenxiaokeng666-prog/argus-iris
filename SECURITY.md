@@ -14,7 +14,9 @@ need `IRIS_AGENT_TOKEN` and are off while it is unset. They apply only to contai
 
 **The broker (:8120).** Reads are open, except the peer lookup. Every route that changes something (leases, tenant
 registration, warm, evict, forgetting a node) and the peer lookup need `ARGUS_GPU_BROKER_TOKEN`, and are refused (403)
-while it is unset (ADR-0013). Browser writes from other origins are refused.
+while it is unset (ADR-0013). The `/operator` routes, which change iris's own services and nodes and probe addresses
+from the broker, need a separate token, `IRIS_OPERATOR_TOKEN`, that callers never hold, and are closed while it is
+unset (ADR-0015). Browser writes from other origins are refused.
 
 **Two tokens.** Callers' and agents' tokens are separate, so a caller cannot act on containers directly. Announcing a
 node needs the agent token.

@@ -114,6 +114,41 @@ class RegisteredService(ServiceConfig):
         return self
 
 
+class OperatorService(ServiceConfig):
+    """A service an operator added from the dashboard (``PUT /operator/services/{id}``), kept in the broker's state
+    directory, not this file (ADR-0015). The config file wins: an operator service never takes a configured id.
+
+    Its token is the value the operator gave, kept with it (mode 0600) and never shown back; ``token_env`` is refused,
+    so a form cannot point an existing secret (the agent token, another service's) at a host it names.
+    """
+
+    origin: Literal["operator"] = "operator"
+    _token: str | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _no_token_env(self) -> OperatorService:
+        if self.token_env:
+            raise ValueError("token_env is for the config file; an operator service takes its token as a value")
+        return self
+
+    @field_validator("base_url")
+    @classmethod
+    def _http_url(cls, v: str) -> str:
+        parts = urlsplit(v)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+            raise ValueError("base_url must be an http(s) URL with a host and no credentials")
+        if parts.query or parts.fragment:
+            raise ValueError("base_url takes no query or fragment")
+        return v.rstrip("/")
+
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._token}"} if self._token else {}
+
+    def with_token(self, token: str | None) -> OperatorService:
+        self._token = token
+        return self
+
+
 class TenantConfig(BaseModel):
     """A tenant's own processes on the GPU nodes (#36): what links a ``process`` resident to the tenant leasing for it."""
 
@@ -138,6 +173,9 @@ class BrokerConfig(BaseModel):
     # (ARGUS_GPU_BROKER_TOKEN); manual actions are disabled until it is set. The agent token is sent to the agents.
     caller_token_env: str = "ARGUS_GPU_BROKER_TOKEN"
     agent_token_env: str = "IRIS_AGENT_TOKEN"
+    # The operator token guards the /operator routes, which change iris's own services and nodes and probe addresses
+    # from the broker. Callers never need it: a service holding the caller token cannot redirect iris (ADR-0015).
+    operator_token_env: str = "IRIS_OPERATOR_TOKEN"
     # How long a warm waits for a started service to answer its health check.
     warm_timeout_s: float = Field(180.0, gt=0, le=900)
     # How long an evict waits to see the memory come back on the agent's NVML view.
