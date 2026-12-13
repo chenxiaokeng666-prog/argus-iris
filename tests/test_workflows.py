@@ -7,6 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -116,13 +117,65 @@ def test_dh_shared_runs_only_the_pinned_vendored_checker() -> None:
     pinned = job["env"]["DH_SHARED_CHECKER_SHA256"]
     assert hashlib.sha256(checker.read_bytes()).hexdigest() == pinned, "re-sync: update DH_SHARED_CHECKER_SHA256"
     assert run.index("sha256sum --check") < run.index('node "$checker"')
-    step = next(s for s in job["steps"] if "sha256sum --check" in s.get("run", ""))
-    assert step.get("continue-on-error") in (None, False)
-    code = [ln for ln in step["run"].splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    body = "\n".join(code)
-    check, _, after = body.partition("sha256sum --check")
-    assert check and "set +e" not in check
-    assert "|| true" not in check.splitlines()[-1] and "|| true" not in after.splitlines()[0]
+    assert _fails_open(job, "sha256sum --check") == []
+
+
+def _logical_lines(script: str) -> list[str]:
+    """*script*'s commands, one per line: backslash continuations joined, blank and comment lines dropped."""
+    joined = script.replace("\\\n", " ")
+    return [ln.strip() for ln in joined.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+
+def _fails_open(job: dict, check: str) -> list[str]:
+    """Why a failing *check* in *job* would not fail the job: an empty list when it does. The default shell on
+    ubuntu runners is ``bash -e``, so a failing command stops the step unless something here lets it through."""
+    if job.get("continue-on-error") not in (None, False):
+        return ["job continue-on-error"]
+    steps = [s for s in job.get("steps", []) if check in s.get("run", "")]
+    if not steps:
+        return [f"no step runs {check!r}"]
+    step = steps[0]
+    reasons = []
+    if step.get("continue-on-error") not in (None, False):
+        reasons.append("step continue-on-error")
+    if step.get("shell") not in (None, "bash"):  # a shell of its own may drop -e
+        reasons.append(f"shell {step['shell']!r}")
+    lines = _logical_lines(step["run"])
+    at = next(i for i, ln in enumerate(lines) if check in ln)
+    if any("set +e" in ln or "set +o errexit" in ln for ln in lines[:at]):
+        reasons.append("errexit turned off before the check")
+    _, _, after = lines[at].partition(check)
+    if "||" in after:  # || true, || :, || exit 0, || echo …: the command's failure is handled, so -e never fires
+        reasons.append(f"handled after the check: {after.strip()!r}")
+    return reasons
+
+
+CHECK = 'echo "$SUM  $f" | sha256sum --check --strict -'
+
+
+@pytest.mark.parametrize(
+    ("job", "reason"),
+    [
+        ({"steps": [{"run": f"f=x\n{CHECK}\nnode $f"}]}, None),
+        ({"steps": [{"run": f"f=x\n{CHECK}"}]}, None),  # the check as the step's last line
+        ({"steps": [{"run": f"f=x\n{CHECK}"}, {"run": "node x"}]}, None),
+        ({"continue-on-error": True, "steps": [{"run": CHECK}]}, "job continue-on-error"),
+        ({"steps": [{"run": CHECK, "continue-on-error": True}]}, "step continue-on-error"),
+        ({"steps": [{"run": CHECK, "shell": "bash {0}"}]}, "shell"),
+        ({"steps": [{"run": f"set +e\n{CHECK}"}]}, "errexit"),
+        ({"steps": [{"run": f"{CHECK} || true"}]}, "handled"),
+        ({"steps": [{"run": f"{CHECK} || :"}]}, "handled"),
+        ({"steps": [{"run": f"{CHECK} || exit 0"}]}, "handled"),
+        ({"steps": [{"run": f"{CHECK} || echo mismatch"}]}, "handled"),
+        ({"steps": [{"run": f"{CHECK} \\\n  || true\nnode x"}]}, "handled"),
+    ],
+)
+def test_fails_open_sees_every_bypass(job: dict, reason: str | None) -> None:
+    found = _fails_open(job, "sha256sum --check")
+    if reason is None:
+        assert found == []
+    else:
+        assert any(reason in r for r in found), found
 
 
 def test_only_the_publish_jobs_can_mint_an_oidc_token() -> None:

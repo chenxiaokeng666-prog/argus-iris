@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -139,6 +140,42 @@ async def test_poll_composes_residents_and_ledger() -> None:
     assert guard.expires_at == datetime(2026, 11, 15, 19, 0, 0, 123456, tzinfo=UTC)
     # NVML free binds here; the inventory term counts the runner process (6400), larger than the model's share (6144).
     assert d.ledger is not None and d.ledger.admissible_mb == min(900 - 512, 8188 - 512 - 6400)
+
+
+async def test_a_slow_poll_does_not_overwrite_a_newer_refresh() -> None:
+    """A poll_once round still waiting on its snapshot must not write its older reading over what a refresh() after
+    an eviction has already applied: lens would come back and admission would plan with the old free VRAM."""
+    plain = network()
+    release = asyncio.Event()
+    started = asyncio.Event()
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if str(request.url) == "http://rtx3090:9110/snapshot":
+            calls += 1
+            if calls == 1:  # the background round: held until the refresh has landed, then answers as before
+                started.set()
+                await release.wait()
+                procs = [proc(1, 7352, "imagegen_comfyui", 400), proc(2, 2254, "lens", 30)]
+                return httpx.Response(200, json=snapshot("rtx3090", 24576, 13000, procs))
+            procs = [proc(1, 7352, "imagegen_comfyui", 400)]  # the refresh: lens evicted
+            return httpx.Response(200, json=snapshot("rtx3090", 24576, 15254, procs))
+        return await plain._transport.handle_async_request(request)
+
+    broker = Broker(
+        BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    slow = asyncio.create_task(broker.poll_once())
+    await started.wait()
+    fresh = await broker.refresh("rtx3090")
+    assert [r.service for r in fresh.residents if r.vram_mb] == ["comfyui"]
+    release.set()
+    await slow
+    m = broker.nodes["rtx3090"]
+    assert [r.service for r in m.residents if r.vram_mb] == ["comfyui"], "the stale poll brought lens back"
+    assert m.gpu is not None and m.gpu.free_mb == 15254
+    assert broker.nodes["rtx4060"].reachable  # the other node in that round still applied
 
 
 async def test_busy_comfyui_is_never_idle() -> None:
