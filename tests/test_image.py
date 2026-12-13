@@ -50,6 +50,7 @@ def test_brokers_do_not_override_the_image_user() -> None:
     for name, service in (
         ("broker.compose.yaml", "argus-iris"),
         ("broker.staging.compose.yaml", "argus-iris-staging"),
+        ("standalone/compose.yaml", "broker"),
     ):
         spec = _compose(name)[service]
         assert "user" not in spec, f"{name} runs {service} as {spec.get('user')}"
@@ -90,15 +91,18 @@ def _docker_socket(spec: dict) -> bool:
 
 
 def test_only_the_agent_runs_as_root_and_it_holds_the_docker_socket() -> None:
-    spec = _compose("agent.compose.yaml")["iris-agent"]
-    assert spec["user"] == "root"
-    assert _docker_socket(spec)
-    for path in sorted((ROOT / "deploy").glob("*compose*.y*ml")):
-        for name, other in _compose(path.name).items():
-            if (path.name, name) == ("agent.compose.yaml", "iris-agent"):
+    agents = {("agent.compose.yaml", "iris-agent"), ("standalone/compose.yaml", "agent")}
+    for file, service in agents:
+        spec = _compose(file)[service]
+        assert spec["user"] == "root"
+        assert _docker_socket(spec)
+    for path in sorted((ROOT / "deploy").rglob("*compose*.y*ml")):
+        file = path.relative_to(ROOT / "deploy").as_posix()
+        for name, other in _compose(file).items():
+            if (file, name) in agents:
                 continue
-            assert not _root(other), f"{path.name}: {name} runs as root"
-            assert not _docker_socket(other), f"{path.name}: {name} mounts the Docker socket"
+            assert not _root(other), f"{file}: {name} runs as root"
+            assert not _docker_socket(other), f"{file}: {name} mounts the Docker socket"
 
 
 def _unpinned(text: str | None = None) -> list[str]:
