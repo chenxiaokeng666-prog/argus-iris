@@ -13,7 +13,7 @@ tests walk the known paths one by one; this checks that no order of them breaks 
   is dropped when nobody polls it, refused when its deadline passes, and never granted before ``not_before``
 - with ``admission: enforce`` and a known ledger, the leases admission granted on a node never need more than the
   node admits (a ``resume`` and a grant made while the agent was down are let through by design); a model whose
-  eviction is in flight for a queued lease does not count as loaded
+  eviction is in flight for a queued lease does not count as loaded, until that lease is forgotten or resumed
 - the evictor is only ever asked for residents admission may evict: idle long enough, not busy, not pinned, not the
   requesting tenant's own, not under a granted lease
 - ``position()`` numbers the queued leases 0, 1, 2, ... with no gap or repeat
@@ -169,7 +169,7 @@ class LeaseLifecycle(RuleBasedStateMachine):
             assert r.tenant is None or r.tenant != rec.tenant, f"asked to evict {rid} for its own tenant's lease"
             assert (r.node, r.model or r.service) not in in_use, f"asked to evict {rid} under a granted lease"
             # ... nor one an eviction is already running for. The book drops a plan when it forgets the plan's lease,
-            # RETAIN_S on, and a resume of that lease does not bring the plan back.
+            # RETAIN_S on, or when that lease is resumed; a resume does not bring a dropped plan back.
             running = [plan for other, plan in self.evicting.items() if other not in self.dropped]
             assert all(rid not in plan for plan in running), f"{rid} is already being evicted"
         self.evicting[lease_id] = list(ids)
@@ -177,7 +177,8 @@ class LeaseLifecycle(RuleBasedStateMachine):
     # --- what the model expects ----------------------------------------------------------------------------------
 
     def leaving(self) -> set[str]:
-        """Residents an eviction is running for, as far as the book knows (it drops a plan with the plan's lease)."""
+        """Residents an eviction is running for, as far as the book knows (it drops a plan when it forgets the plan's
+        lease, and when that lease is resumed: the work is running, so nothing waits for the memory)."""
         return {rid for lease_id, plan in self.evicting.items() if lease_id not in self.dropped for rid in plan}
 
     def need(self, k: Known, node: str, leaving: frozenset[str] | set[str] = frozenset()) -> int:
@@ -334,6 +335,8 @@ class LeaseLifecycle(RuleBasedStateMachine):
             return
         assert rec.resumed
         k.resumed, k.ended_at = True, None
+        if lease_id in self.evicting:  # it was queued with a plan running: the book drops the plan, as when it forgets
+            self.dropped.add(lease_id)
         self.after(Step("resume", lease_id))
 
     @precondition(lambda self: self.known)
@@ -621,5 +624,34 @@ def test_a_reclaimed_lease_cannot_be_resumed() -> None:
     assert holder not in m.book.leases
     m.resume(Draw(), as_owner=True)
     assert m.book.leases[holder].state == "refused" and not m.book.leases[holder].active
+    check(m)
+    m.teardown()
+
+
+def test_a_resumed_lease_drops_its_plan_and_the_model_stays_loaded() -> None:
+    """Found by the model, pinned: a ``resume`` of a queued lease drops its eviction plan (the work is running, so
+    the plan is for nobody), and the residents it named count as loaded again: nothing is waiting for their memory.
+    The model kept the plan and judged the next grant for that model as if it had to load it."""
+    m = LeaseLifecycle()
+    ask = {"tenant": "a", "priority": "realtime", "request_id": None, "ttl_s": 60.0, "wait_s": 0.0}
+    ask |= {"not_before": None, "deadline": None}
+    for _ in range(5):
+        m.request(**ask, wants="ollama:old:7b", vram_mb=0, weights=None)
+    m.request(**ask, wants=IN_PROCESS, vram_mb=3500, weights=None)  # fits nowhere: big:13b is to make room on n2
+    waiting = list(m.known)[-1]
+    assert m.evicting[waiting] == ["n2/ollama-n2/big:13b"] and m.book.leases[waiting].state == "queued"
+
+    class Draw:  # stands in for hypothesis's data: always that lease
+        def draw(self, strategy):
+            return waiting
+
+    m.resume(Draw(), as_owner=True)  # its work was running all along
+    assert waiting not in m.book._evicting and m.leaving() == set()
+    check(m)
+    m.request(**ask, wants="ollama:big:13b", vram_mb=3000, weights=0.5)  # 1500 MB beside its loaded weights
+    last = m.book.leases[list(m.known)[-1]]
+    assert (last.state, last.node, last.fits) == ("granted", "n2", True)
+    check(m)
+    m.evictions_done(Draw(), confirmed=True)  # the evictor had already unloaded it: 3000 MB of n2's 4000
     check(m)
     m.teardown()
