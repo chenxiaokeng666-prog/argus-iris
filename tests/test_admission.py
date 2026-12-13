@@ -196,9 +196,16 @@ def test_a_failed_eviction_is_not_retried_at_once():
     w.nodes = {"rtx4060": node("rtx4060", 0, [res("rtx4060", "xtts", 6000)]), "gtx1070": node("gtx1070", 0)}
     rec = w.ask(target="ollama:x", vram_mb=4000)
     w.book.evictions_done(rec.lease_id, failed=["rtx4060/xtts"])
+    failed_at = w.now
     assert len(w.evicted) == 1 and rec.reason.startswith("waiting for")
     assert w.book.evictions[("rtx4060", "failed")] == 1
-    w.now += timedelta(seconds=61)
+    # Held back while the backoff (EVICT_RETRY_S, 60 s) runs: on the next tick, and just before it ends.
+    for seconds in (0, 59):
+        w.now = failed_at + timedelta(seconds=seconds)
+        w.book.get(rec.lease_id)
+        w.book.tick()
+        assert len(w.evicted) == 1, f"retried {seconds} s after the failure"
+    w.now = failed_at + timedelta(seconds=61)
     w.book.get(rec.lease_id)
     w.book.tick()
     assert len(w.evicted) == 2
@@ -592,3 +599,113 @@ def test_concurrent_leases_of_one_tenant_each_show_the_process_total():
     b = w.ask(tenant="argus-curator", vram_mb=512)
     w.book.tick()
     assert (a.peak_vram_mb, b.peak_vram_mb) == (3000, 3000)  # the whole, not a share: said so in peak_source's doc
+
+
+def test_an_evictor_that_finishes_at_once_does_not_grant_twice():
+    """evictions_done called from inside the evict callback serves the queue re-entrantly: the outer pass must not
+    grant again what the inner pass already granted."""
+    w = World()
+    w.book._evict = None
+    w.nodes["rtx4060"] = node("rtx4060", 1000, [res("rtx4060", "ollama-rtx4060", 3000, model="old:7b", idle=900)])
+    w.nodes["gtx1070"] = node("gtx1070", 0)
+    first = w.ask(target="ollama:qwen3:8b", vram_mb=4000)
+    second = w.ask(target="ollama:qwen3:4b", vram_mb=1000, priority="batch")
+    assert first.state == second.state == "queued"
+
+    def evict(lid: str, ids: list[str]) -> None:
+        w.nodes["rtx4060"] = node("rtx4060", 6000)  # freed before the callback returns
+        w.book.evictions_done(lid, failed=[])
+
+    grants: list[str] = []
+    grant = w.book._grant
+    w.book._grant = lambda rec, *a, **kw: (grants.append(rec.lease_id), grant(rec, *a, **kw))[1]
+    w.book._evict = evict
+    w.book.tick()
+    assert first.state == second.state == "granted"
+    assert sorted(grants) == sorted([first.lease_id, second.lease_id])
+    # Re-admitting a granted lease would re-plan it and stamp a "waiting for ..." reason on a running grant.
+    assert first.reason is None and second.reason is None
+
+
+async def test_an_eviction_that_crashes_is_reported_failed_with_the_rest_of_its_plan(monkeypatch):
+    """Anything but a confirmed eviction is a failure: a fault must not read as freed memory (the job would start
+    beside what was never unloaded), and the task nobody awaits must not die with it."""
+    from argus_iris.broker import actions  # noqa: PLC0415
+
+    async def evict_resident(broker, rid, **kw):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(actions, "evict_resident", evict_resident)
+    broker = Broker(config(), client=httpx.AsyncClient())
+    done: list[tuple[str, list[str], list[str]]] = []
+    monkeypatch.setattr(
+        broker.leases, "evictions_done", lambda lid, failed, confirmed: done.append((lid, list(failed), confirmed))
+    )
+    broker.leases.leases["L1"] = type("Queued", (), {"state": "queued"})()
+    plan = ["rtx4060/xtts", "rtx4060/ollama-rtx4060/qwen3:8b"]
+    await broker._evict_for("L1", plan)
+    assert done == [("L1", plan, [])]
+    await broker.client.aclose()
+
+
+async def test_an_eviction_plan_cut_short_counts_only_what_it_confirmed(monkeypatch):
+    """A plan stops when its lease leaves the queue (or its task is cancelled): what it never reached was not
+    evicted, and must not count as a confirmed eviction."""
+    from argus_iris.broker import actions  # noqa: PLC0415
+
+    broker = Broker(config(), client=httpx.AsyncClient())
+    lease = type("Queued", (), {"state": "queued"})()
+
+    async def evict_resident(broker, rid, **kw):
+        lease.state = "released"  # the caller gave up while the first eviction ran
+        return actions.EvictResult(
+            resident=rid, node="rtx4060", service="xtts", action="unload", route="/x", before_mb=2000, confirmed=True
+        )
+
+    monkeypatch.setattr(actions, "evict_resident", evict_resident)
+    monkeypatch.setattr(broker.leases, "_serve_queue", lambda now: None)
+    plan = ["rtx4060/xtts", "rtx4060/ollama-rtx4060/qwen3:8b"]
+    broker.leases.leases["L1"] = lease
+    broker.leases._evicting["L1"] = set(plan)
+    await broker._evict_for("L1", plan)
+    assert dict(broker.leases.evictions) == {("rtx4060", "confirmed"): 1}
+    assert broker.leases._evicting == {}
+    await broker.client.aclose()
+
+
+def test_an_evict_callback_that_raises_does_not_block_the_lease():
+    """Nothing calls evictions_done for a plan that never started: left in _evicting, the lease would be skipped by
+    every pass, and its residents kept out of every other plan, until it expired."""
+    w = World()
+    calls: list[list[str]] = []
+
+    def evict(lid: str, ids: list[str]) -> None:
+        calls.append(ids)
+        if len(calls) == 1:
+            raise RuntimeError("no running event loop")
+        w.evicted.append((lid, ids))
+
+    w.book._evict = evict
+    w.nodes["rtx4060"] = node("rtx4060", 1000, [res("rtx4060", "ollama-rtx4060", 3000, model="old:7b", idle=900)])
+    w.nodes["gtx1070"] = node("gtx1070", 0)
+    rec = w.ask(target="ollama:qwen3:8b", vram_mb=4000)
+    assert rec.state == "queued" and w.book._evicting == {}
+    assert "could not start" in (rec.reason or "")
+    w.book.tick()  # planned again on the next pass
+    assert w.evicted == [(rec.lease_id, ["rtx4060/ollama-rtx4060/old:7b"])]
+    assert w.book._evicting == {rec.lease_id: {"rtx4060/ollama-rtx4060/old:7b"}}
+
+
+def test_resuming_a_lease_mid_eviction_drops_its_plan():
+    """A resume grants at once (the work is running): the eviction planned for the queued record is no longer for
+    anybody, and its residents must not stay out of other leases' reach until the eviction task ends."""
+    w = World()
+    w.nodes["rtx4060"] = node("rtx4060", 1000, [res("rtx4060", "ollama-rtx4060", 3000, model="old:7b", idle=900)])
+    w.nodes["gtx1070"] = node("gtx1070", 0)
+    rec = w.ask(target="ollama:qwen3:8b", vram_mb=4000)
+    assert rec.lease_id in w.book._evicting
+    back = w.ask(target="ollama:qwen3:8b", vram_mb=4000, resume=rec.lease_id)
+    assert back.state == "granted"
+    assert w.book._evicting == {} and w.book._leaving() == set()
+    w.book.evictions_done(rec.lease_id, failed=[], confirmed=["rtx4060/ollama-rtx4060/old:7b"])  # the task ends
+    assert dict(w.book.evictions) == {("rtx4060", "confirmed"): 1}

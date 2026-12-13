@@ -13,7 +13,7 @@ windows: []
 #    class: batch
 
 residents:                         # first matching rule wins; fnmatch patterns
-  - match: { resident: "rtx4060/xtts" }
+  - match: { resident: "rtx4060/xtts-rtx4060" }   # registered by argus-echo
     idle_kill: 120s                # GPU -> CPU, kept warm ...
     unload_after: 600s             # ... then unloaded, freeing host RAM
     restart_residual_mb: 64        # an unload leaves ~146 MB of CUDA context; only a restart returns it
@@ -21,7 +21,7 @@ residents:                         # first matching rule wins; fnmatch patterns
   # again once no lease is active there. Leave enforce off to see "would stop" first.
   - match: { resident: "rtx4060/immich-ml" }
     enforce: false
-  - match: { resident: "rtx3090/lens" }
+  - match: { resident: "rtx3090/lens-captioner" }   # registered by argus-lens
     idle_kill: 15m
   # With OLLAMA_KEEP_ALIVE=server, iris extends keep_alive until idle-kill.
   - match: { node: rtx4060, ollama: "*" }

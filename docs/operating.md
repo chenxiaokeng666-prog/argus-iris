@@ -1,6 +1,11 @@
 # Operating argus-iris
 
+What runs where, and on which GPUs and workloads: [compatibility.md](compatibility.md). Something wrong: [Troubleshooting](#troubleshooting).
+
 ## Run
+
+One machine with one GPU needs none of this: [deploy/standalone/](../deploy/standalone/compose.yaml) runs the broker
+and an agent from the published image (the README's quickstart).
 
 For the compose files, copy [deploy/.env.example](../deploy/.env.example) to `deploy/.env` and fill in the host's
 section.
@@ -51,6 +56,7 @@ agent token. [deploy/broker.staging.compose.yaml](../deploy/broker.staging.compo
 
 [.octopus/](../.octopus/README.md) deploys the broker and the agents through Octopus Deploy: a report-only staging
 broker first, then production, with the image pinned per release and runbooks for evict, warm, restart and health.
+The [write-up](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/) covers what it replaced, what was tested and what it cost.
 
 ### Adding a service or a GPU host
 
@@ -77,8 +83,37 @@ Neither the broker nor a manifest can widen that.
 
 A new GPU host runs `iris-agent` with `IRIS_AGENT_NODE`, `IRIS_AGENT_TOKEN` and `IRIS_BROKER_URL`. It announces itself
 every minute (`POST /nodes`, authenticated with the agent token) and becomes a node at the address it called from
-(`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one.
+(`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one. An announced node keeps its address,
+lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often without `IRIS_AGENT_URL`), its
+announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). `/registry` shows the last refused
+announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the caller token
+(`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
+
+### Adding services and nodes without editing the config
+
+The dashboard's **Manage** tab, or the `/operator` routes, add, change and remove services and nodes at run time ([ADR-0015](adr/0015-operators-edit-services-and-nodes-with-their-own-token.md)).
+They need the operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold, and are closed (403) while it is unset.
+Put it in the broker's token file like the others, or let a standalone broker generate it (`argus-iris token
+--operator`). What they add is kept in the state directory with the registrations and survives a restart. The config
+file still wins: an id or node name it holds cannot be taken, and `GET /config` shows only the file.
+
+```bash
+OP="Authorization: Bearer $IRIS_OPERATOR_TOKEN"
+# Can the broker reach it? Steps, and what to try for the one that failed (firewall rules per OS, loopback binds…)
+curl -s -H "$OP" -H 'Content-Type: application/json' -d '{"url": "http://192.168.1.20:11434/api/tags"}' \
+  http://localhost:8120/operator/probe
+curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' -d '{"agent_url": "http://192.168.1.20:9110"}' \
+  http://localhost:8120/operator/nodes/lab
+curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' \
+  -d '{"node": "lab", "adapter": "ollama", "base_url": "http://192.168.1.20:11434", "token": "optional"}' \
+  http://localhost:8120/operator/services/ollama-lab
+curl -s -H "$OP" http://localhost:8120/operator            # what operators added; tokens show as set or not
+```
+
+A service takes the config file's fields except `id` (the path) and `token_env`: give `token` as a value instead. It
+is kept (mode 600) and never shown back. Leave it out to keep the current one, or send `""` to clear it. A node is
+removed only once no operator service uses it.
 
 ### Service directory
 
@@ -120,20 +155,43 @@ iris is in its own directory: its compose files label the broker `argus.peer: ir
 while the agent has no NVML sample (check `nvml`); both read the last poll, so they are never stale, and the route always
 answers 200. `GET /health?checks=0` skips the checks.
 
-### Suite settings
+### Tokens
 
 `argus-iris serve` reads the tokens its config names (`caller_token_env`, `agent_token_env`, each service's
-`token_env`) from the suite file (`argus_cortex.settings`: `~/.config/argus/suite.env`, or `/etc/argus/suite.env` in a
-container) when the environment leaves them unset or blank. The environment wins, nothing else is taken from the file,
-and only the names are printed. `ARGUS_ENV_FILE=off` disables it. The agent does not read the file.
+`token_env`) from an env file (`argus_cortex.settings`) when the environment leaves them unset or blank. The
+environment wins, nothing else is taken from the file, and only the names are printed. `ARGUS_ENV_FILE` names the file
+(`off` disables it); unset, it is the suite file (`~/.config/argus/suite.env`, or `/etc/argus/suite.env`). The agent
+does not read either.
+
+In a container the broker reads a file of its own, never the suite file ([ADR-0011](adr/0011-the-broker-reads-its-tokens-from-a-broker-only-file.md)):
+`deploy/broker.compose.yaml` mounts `${IRIS_SECRETS_DIR:-/etc/argus/iris}` read-only at `/etc/argus/iris`, sets
+`ARGUS_ENV_FILE=/etc/argus/iris/broker.env`, adds group 8120 and passes no token in its environment. On the host:
+
+```bash
+sudo install -d -m 0750 -g 8120 /etc/argus/iris
+sudo install -m 0640 -g 8120 /dev/null /etc/argus/iris/broker.env   # then add NAME=value lines as root
+```
+
+The file must be root-owned, group `argus` (gid 8120), mode 640, or the broker ignores it (and logs why). The broker
+copies the tokens in at start, so restart it after editing the file. A host without the directory still starts, with
+every token route closed. Octopus writes the file itself ([.octopus/README.md](../.octopus/README.md)). The staging
+broker reads no file.
+
+A standalone broker can make its caller token itself ([ADR-0014](adr/0014-a-standalone-broker-generates-its-own-caller-token.md)).
+With `IRIS_GENERATE_CALLER_TOKEN=1`, no caller token set, and a state directory, it writes a random token to
+`<state_dir>/caller-token` (mode 600) on its first start and reads it back on later ones. Print it with
+`argus-iris token` (in compose: `docker compose exec broker argus-iris token`), then enter it in the dashboard and give
+it to callers as `ARGUS_GPU_BROKER_TOKEN`. A token that is set always wins and nothing is written. To rotate it, delete
+the file and restart. `/health` says whether the broker has a caller token (`caller_token`), never what it is.
 
 ### Leases
 
 Callers take leases with the broker coordinator (above). A service target goes to the configured services that serve it, in config order (`ollama-rtx4060` before
 `ollama-gtx1070`), preferring a node where the model is already loaded and skipping services that are down; the grant
-carries that node and its `base_url`. A service also answers the names in its `serves` list (rtx3090's argus-echo
-XTTS has `serves: [xtts]`, so an `xtts` lease that does not fit on rtx4060 goes there). When `ARGUS_GPU_BROKER_TOKEN` is set on the broker, the lease routes require it
-as a bearer token; unset, they are open. `GET /leases` lists what is queued or granted (`?all=true` adds the last ten
+carries that node and its `base_url`. A service also answers the names in its `serves` list, and a registered resident
+answers its own name: argus-echo's XTTS registers on rtx4060 and rtx3090 as `xtts-rtx4060` and `xtts-rtx3090`, so an
+`xtts` lease that does not fit on one goes to the other. The lease and tenant routes require `ARGUS_GPU_BROKER_TOKEN` as a bearer
+token; with it unset on the broker they answer 403, and cortex's client raises instead of leasing (ADR-0013). `GET /leases` lists what is queued or granted (`?all=true` adds the last ten
 minutes' finished leases).
 
 One manual action exists: bring a service back up. If its health check fails, the node's agent starts its container
@@ -153,7 +211,7 @@ reports what the resident still holds (a CUDA context, say, which only a restart
 
 ```bash
 curl -X POST -H "Authorization: Bearer $ARGUS_GPU_BROKER_TOKEN" \
-  "http://rtx3090:8120/residents/rtx4060/xtts/evict?mode=auto"   # mode: auto | evict | unload
+  "http://rtx3090:8120/residents/rtx4060/xtts-rtx4060/evict?mode=auto"   # mode: auto | evict | unload
 ```
 
 The broker also serves a dashboard at `http://<broker>:8120/ui/` (`/` redirects there). **GPUs** has a card per node
@@ -168,3 +226,74 @@ and every node, with Forget for registrations and announced nodes. **Connect** (
 for a new service or GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
 token". It is kept in that tab's session storage only.
 
+
+## Troubleshooting
+
+Start with the two health routes. Each answers 200 even when something is wrong, and says what:
+
+```bash
+curl -s localhost:8120/health    # the broker: "agents" says which nodes it cannot reach
+curl -s localhost:9110/health    # an agent: "nvml_error" and "docker_error" say what it cannot read
+```
+
+`docker compose logs broker agent` (or the terminal, when run natively) has the rest. Look for `warning` lines.
+
+**The broker shows a node as unreachable** (`"agents": {"gpu0": false}`, and the node card says
+`ConnectError: All connection attempts failed`). The broker cannot open the node's `agent_url`.
+
+- Check that the agent is running and answers on that URL from the broker's side.
+- In the multi-host compose files, each agent listens on `HOST_IP`. With the default (127.0.0.1), no other host can
+  reach it, and neither can a broker container on the same host, which reaches it at the LAN address. Set `HOST_IP` to
+  the host's LAN address.
+- In the standalone compose file, broker and agent share the host's network, and `agent_url` is
+  `http://127.0.0.1:9110`.
+- The broker container does not read the host's `/etc/hosts`: use names your DNS resolves, or IPs.
+
+**`nvml_error` on the agent.**
+
+- `NVMLError_LibraryNotFound: NVML Shared Library Not Found`: the agent cannot see the driver. In Docker, the
+  container did not get the GPU. Check that `docker run --rm --gpus all ubuntu nvidia-smi` works, and install or
+  configure the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+  if not.
+- `could not select device driver "nvidia" with capabilities: [[gpu]]`, when the container starts: the same cause,
+  reported by Docker.
+- Natively: check that `nvidia-smi` works for the user that runs the agent.
+
+**`docker_error` on the agent** (`docker unreachable: [Errno 2] No such file or directory`). The agent cannot open the
+Docker socket. GPU sampling still works, but GPU processes appear by PID instead of by container, and container
+actions fail. The compose files mount `/var/run/docker.sock`. A native agent needs a user in the `docker` group. For
+Podman, set `IRIS_AGENT_DOCKER_SOCKET` to Podman's socket ([compatibility.md](compatibility.md#docker-podman-and-processes-outside-containers)).
+
+**A service shows `down`.** The broker cannot reach its `base_url`.
+
+- With the multi-host compose files, the broker runs on a bridge network, where `127.0.0.1` is the broker container
+  itself. Use the host's LAN address, and make the service listen on it. Ollama listens on 127.0.0.1 unless
+  `OLLAMA_HOST=0.0.0.0` is set.
+- The standalone compose file uses the host's network, so `127.0.0.1` works there.
+
+**A service's VRAM shows as `unattributed` or as a `process` resident instead of under the service.** Set the
+service's `container` to its container's exact name (`docker ps`). The agent needs `pid: host` and `cgroup: host` to
+match processes to containers. Both compose files set them.
+
+**Leases, registrations, warm or evict answer 403 ("this route is closed").** The broker has no
+`ARGUS_GPU_BROKER_TOKEN` ([ADR-0013](adr/0013-close-every-write-route-while-the-caller-token-is-unset.md)). Reads and the dashboard still work. Put the token in `broker.env`
+([Tokens](#tokens)) and restart the broker. A 401 means the caller sent a different token, or none.
+
+**The broker ignores `broker.env`.** Its log says why, as `suite settings file /etc/argus/iris/broker.env: not read:
+...`, naming the cause (wrong owner, too-open mode, not found). The file must be root-owned, group 8120, mode 640, in
+the directory `IRIS_SECRETS_DIR` mounts.
+
+**`registrations_not_saved` in the broker's log.** The `iris-state` volume is not writable. A volume created before
+the image ran as uid 8120 is root-owned. Fix it once with
+`docker run --rm -v argus-iris_iris-state:/s busybox chown -R 8120:8120 /s` (the volume's name is
+`<compose project>_iris-state`). Until then, registrations live in memory and clients re-register within
+`registration_ttl_s`.
+
+**An agent's announcement is refused (409, `node_announce_refused` in the broker's log).** A node keeps the agent URL
+it was first announced from, even after it has lapsed ([ADR-0012](adr/0012-an-announced-node-keeps-its-url-until-it-is-forgotten.md)). If the host's address really changed,
+forget the node first, with `DELETE /nodes/{name}` and the caller token, or with Forget under **Services** on the
+dashboard.
+
+**The dashboard says `observe-only` and nothing is ever queued or evicted.** That is the default. `admission: observe`
+grants everything and records whether it would have fit. A policy rule acts only with `enforce: true`.
+`IRIS_REPORT_ONLY=1` forces both off. See [DESIGN.md](../DESIGN.md) before switching to `enforce`.

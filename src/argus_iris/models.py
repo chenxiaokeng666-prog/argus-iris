@@ -1,14 +1,16 @@
 """Wire types between iris-agent and the broker, and the broker's read API.
 
 The lease and tenant-manifest models are not here: they live in argus-cortex's ``gpu`` module so callers and broker
-share one definition. These are iris-internal (agent snapshot) or iris's own read surface (nodes, residents).
+share one definition. Nor are the service directory's (``PeerLookup``, ``DirectoryEntry``, ``EntryHealth``): they
+are argus-cortex's ``service`` models (#50). These are iris-internal (agent snapshot) or iris's own read surface
+(nodes, residents).
 
 Every memory figure is MiB (bytes / 2**20), named ``*_mb``. Every timestamp is timezone-aware UTC.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -16,10 +18,6 @@ from pydantic import BaseModel, Field
 SNAPSHOT_VERSION = "1"
 
 MIB = 1024 * 1024
-
-
-def utcnow() -> datetime:
-    return datetime.now(UTC)
 
 
 # ── agent snapshot ────────────────────────────────────────────────────────────
@@ -97,6 +95,8 @@ class NodeSnapshot(BaseModel):
     host: HostMemory | None = None
     containers: list[ContainerMemory] = Field(default_factory=list)
     nvml_error: str | None = None
+    # Why the agent could not read Docker this poll (the socket missing, say): GPU processes then have no container.
+    docker_error: str | None = None
     # Every container on the host. None from an agent too old to list them (or while Docker is unreachable).
     inventory: list[ContainerEntry] | None = None
 
@@ -195,7 +195,10 @@ class NodeState(BaseModel):
     agent_url: str
     reachable: bool
     last_seen: datetime | None = None
-    error: str | None = None
+    error: str | None = None  # the agent unreachable, else its NVML error
+    # What the agent reports it cannot read, apart: the dashboard words each one as what to check.
+    nvml_error: str | None = None
+    docker_error: str | None = None
     gpu: GpuInfo | None = None
     host: HostMemory | None = None
     ledger: NodeLedger | None = None

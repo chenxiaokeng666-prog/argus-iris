@@ -14,9 +14,20 @@ caller never supplies a host the broker will send a token to.
 - **Admin token.** Sent with the registration (``X-Argus-Admin-Token``), kept with it (file mode 0600), and used only
   for that tenant's services with ``admin_auth``.
 - **Nodes.** An agent with ``IRIS_BROKER_URL`` announces itself, authenticated with the agent token, so it proves it
-  already holds the secret the broker would send it. Configured nodes win on name.
+  already holds the secret the broker would send it. Configured nodes win on name. An announced node not renewed
+  within ``registration_ttl_s`` is lapsed: its services get no admin token until its agent announces again. A node
+  keeps its agent URL, lapsed or not: an announcement naming another is refused (:class:`NodeConflict`), since that
+  node's services, and their admin tokens, would follow it, and the shared agent token does not say the new address
+  is the same agent. A host that really moved is forgotten first with ``DELETE /nodes/{name}``, which takes the
+  caller token (ADR-0012).
 
-Everything is in memory, and written to ``<state_dir>/registrations.json`` when a state directory is set.
+- **Operator entries.** Services and nodes an operator adds from the dashboard (``/operator`` routes, the operator
+  token; ADR-0015) count as configured, after the config file's, which win on id and name. They outrank what tenants
+  register and agents announce, as the file does. A service's token is a value kept here, never an env var name.
+
+Registered services are kept in ``config.services`` after the configured ones, changed in place: the lease book and
+residency share that list, and ``Broker.reconcile`` rebuilds the adapters. Everything is in memory, and written to
+``<state_dir>/registrations.json`` (mode 0600) when a state directory is set.
 """
 
 from __future__ import annotations
@@ -34,11 +45,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import structlog
+from argus_cortex import utc_now
 from argus_cortex.gpu_wire import IN_PROCESS, TenantManifest, TenantResident, target_service
 from pydantic import ValidationError
 
-from argus_iris.broker.config import BrokerConfig, NodeConfig, RegisteredService, ServiceConfig
-from argus_iris.models import ContainerEntry, PortMap, utcnow
+from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, RegisteredService, ServiceConfig
+from argus_iris.models import ContainerEntry, PortMap
 
 log = structlog.get_logger("argus_iris.registry")
 
@@ -58,6 +70,14 @@ ADAPTERS = {
 
 class RegistrationError(ValueError):
     """A registration iris refuses: a bad node name or agent URL."""
+
+
+class OperatorConflict(RegistrationError):
+    """An operator change the config file or another entry rules out (a 409)."""
+
+
+class NodeConflict(RegistrationError):
+    """An announcement of a known node at another agent URL, lapsed or not (ADR-0012): only a forget frees the name."""
 
 
 @dataclass
@@ -102,6 +122,15 @@ class AnnouncedNode:
 
 
 @dataclass
+class RefusedAnnouncement:
+    """The last announcement of a held node at another URL: what an operator needs to see why it stays lapsed."""
+
+    agent_url: str
+    at: datetime
+    count: int = 1
+
+
+@dataclass
 class Placement:
     """Where one manifest resident landed on one node, or why it did not."""
 
@@ -117,16 +146,105 @@ class Placement:
 class Registry:
     config: BrokerConfig
     state_dir: Path | None = None
-    clock: Callable[[], datetime] = utcnow
+    clock: Callable[[], datetime] = utc_now
     tenants: dict[str, Registration] = field(default_factory=dict)
     announced: dict[str, AnnouncedNode] = field(default_factory=dict)
+    # node -> its last refused announcement, until the node is forgotten. Only held names get one, so it stays small.
+    refused: dict[str, RefusedAnnouncement] = field(default_factory=dict)
     inventory: dict[str, list[ContainerEntry]] = field(default_factory=dict)  # node -> last inventory it reported
     services: list[RegisteredService] = field(default_factory=list)
     placements: list[Placement] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        self.configured = list(self.config.services)
-        self.configured_nodes = dict(self.config.nodes)
+        self.file_services = list(self.config.services)  # the config file's, as loaded: GET /config shows these
+        self.file_nodes = dict(self.config.nodes)
+        self.operator_services: dict[str, OperatorService] = {}
+        self.operator_nodes: dict[str, NodeConfig] = {}
+        # Operator nodes whose agent proved it holds the agent token by announcing from the node's own URL. Only
+        # these, the config file's and announced nodes are sent the agent token (ADR-0015: an entry must not send an
+        # existing secret to a new host). Not saved: agents announce again within their renewal interval.
+        self.verified_operator_nodes: set[str] = set()
+        self._configured_fp: list[str] = []
+        self._combine()
+
+    def _combine(self) -> None:
+        """``configured``: the file's services, then the operator's (never one with a file id). ``configured_nodes``
+        likewise, the file winning on name. Both rank above registrations and announcements."""
+        ids = {s.id for s in self.file_services}
+        self.configured = [*self.file_services, *(s for i, s in self.operator_services.items() if i not in ids)]
+        self.configured_nodes = {**self.operator_nodes, **self.file_nodes}
+        for name, node in self.operator_nodes.items():
+            if name not in self.file_nodes:
+                self.config.nodes[name] = node
+
+    # ── operator entries (ADR-0015) ──────────────────────────────────────────────────────────────────────────────
+
+    def put_operator_node(self, name: str, node: NodeConfig) -> str:
+        """Add or change an operator node. ``"added"`` or ``"changed"``; :class:`OperatorConflict` for a name the
+        config file holds. An announced node of that name gives way: the operator said where it is."""
+        if not NODE_NAME.fullmatch(name):
+            raise RegistrationError(f"node name {name!r} must match {NODE_NAME.pattern}")
+        if name in self.file_nodes:
+            raise OperatorConflict(f"node {name!r} is in the config file")
+        if name in self.announced:
+            # As an announcement may not move a held node (ADR-0012), an operator may not take one over: its tenants'
+            # services, admin tokens included, would follow the name to the new address.
+            raise OperatorConflict(
+                f"node {name!r} was announced by its agent at {self.announced[name].agent_url}: "
+                f"forget it first (DELETE /nodes/{name}) or pick another name"
+            )
+        node = node.model_copy(update={"agent_url": _agent_url(node.agent_url)})
+        old = self.operator_nodes.get(name)
+        status = "changed" if old else "added"
+        if old is None or old.agent_url != node.agent_url:
+            self.verified_operator_nodes.discard(name)
+            self.refused.pop(name, None)
+        self.operator_nodes[name] = node
+        self._combine()
+        self.save()
+        log.info("operator_node", node=name, status=status)
+        return status
+
+    def delete_operator_node(self, name: str) -> bool:
+        if name not in self.operator_nodes:
+            return False
+        using = sorted(s.id for s in self.operator_services.values() if s.node == name)
+        if using:
+            raise OperatorConflict(f"node {name!r} still has operator services: {', '.join(using)}")
+        del self.operator_nodes[name]
+        self.verified_operator_nodes.discard(name)
+        self.config.nodes.pop(name, None)
+        self.inventory.pop(name, None)
+        self._combine()
+        self.save()
+        log.info("operator_node_removed", node=name)
+        return True
+
+    def put_operator_service(self, svc: OperatorService, *, token: str | None = None, keep_token: bool = True) -> str:
+        """Add or change an operator service. *token* replaces its token; with ``keep_token`` and no *token*, a
+        changed service keeps the one it had. :class:`OperatorConflict` for an id the config file holds or a node
+        iris does not know."""
+        if any(s.id == svc.id for s in self.file_services):
+            raise OperatorConflict(f"service {svc.id!r} is in the config file")
+        if svc.node not in self.config.nodes:
+            raise OperatorConflict(f"no node {svc.node!r}: add the node first")
+        old = self.operator_services.get(svc.id)
+        if token is None and keep_token and old is not None:
+            token = old._token  # noqa: SLF001 - the same class
+        self.operator_services[svc.id] = svc.with_token(token or None)
+        self._combine()
+        self.save()
+        status = "changed" if old else "added"
+        log.info("operator_service", service=svc.id, node=svc.node, status=status)
+        return status
+
+    def delete_operator_service(self, service_id: str) -> bool:
+        if self.operator_services.pop(service_id, None) is None:
+            return False
+        self._combine()
+        self.save()
+        log.info("operator_service_removed", service=service_id)
+        return True
 
     # ── tenants ──────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -136,15 +254,16 @@ class Registry:
         container_id = container_id.strip().lower() if container_id else None
         if container_id and not CONTAINER_ID.fullmatch(container_id):
             container_id = None  # not a Docker id: ignore it rather than refuse the registration
-        token = token or None
         key = container_id or ""
         reg = self.tenants.get(manifest.tenant)
+        prev = reg.instances.get(key) if reg else None
+        # A renewal without a token keeps the one stored (a client restarted without its env var): only a purge clears it.
+        token = token or (prev.token if prev else None)
         if reg is None or reg.manifest != manifest:
             reg = self.tenants[manifest.tenant] = Registration(manifest, now, dict(reg.instances) if reg else {})
             changed = True
         else:
-            inst = reg.instances.get(key)
-            changed = inst is None or not _same_secret(inst.token, token)
+            changed = prev is None or not _same_secret(prev.token, token)
         reg.instances[key] = Instance(token, now)
         # Instances gone well past the lapse (containers recreated under new ids) are dropped, so the map stays small.
         stale = now - timedelta(seconds=4 * self.config.registration_ttl_s)
@@ -173,9 +292,19 @@ class Registry:
             del self.tenants[tenant]
         else:
             gone = self.clock() - timedelta(seconds=self.config.registration_ttl_s + 1)
-            cid = (container_id or "").strip().lower()
-            for key, inst in reg.instances.items():
-                if not cid or key == cid:
+            if container_id:
+                # Same id register() stored: a non-Docker id was dropped to "", and a short id matches the full one.
+                raw = container_id.strip().lower()
+                cid = raw if CONTAINER_ID.fullmatch(raw) else ""
+                if cid == "":
+                    match: str | None = "" if "" in reg.instances else None
+                else:
+                    match = next((key for key in reg.instances if _same_id(key, cid)), None)
+                if match is None:
+                    return False  # no such instance: nothing signed off
+                reg.instances[match].seen_at = min(reg.instances[match].seen_at, gone)
+            else:
+                for inst in reg.instances.values():
                     inst.seen_at = min(inst.seen_at, gone)
         log.info("tenant_forgotten" if purge else "tenant_signed_off", tenant=tenant, container_id=container_id)
         self.save()
@@ -185,15 +314,24 @@ class Registry:
         """Every instance has gone without renewing for registration_ttl_s (or signed off)."""
         return self.clock() - reg.seen_at > timedelta(seconds=self.config.registration_ttl_s)
 
+    def node_lapsed(self, name: str) -> bool:
+        """An announced node whose agent has not renewed within registration_ttl_s. Configured nodes never lapse."""
+        a = self.announced.get(name) if name not in self.configured_nodes else None
+        return a is not None and self.clock() - a.seen_at > timedelta(seconds=self.config.registration_ttl_s)
+
     # ── nodes ────────────────────────────────────────────────────────────────────────────────────────────────────
 
     def announce(self, name: str, agent_url: str, gpu: int = 0) -> str:
         """An agent says it runs node *name* at *agent_url*. Returns ``configured``, ``added``, ``changed`` or
-        ``renewed``; raises :class:`RegistrationError` for a bad name or URL."""
+        ``renewed``; raises :class:`RegistrationError` for a bad name or URL, and :class:`NodeConflict` when *name* is
+        held at another URL, lapsed or not."""
         if not NODE_NAME.fullmatch(name):
             raise RegistrationError(f"node name {name!r} is not a slug")
         agent_url = _agent_url(agent_url)
         if name in self.configured_nodes:
+            op = self.operator_nodes.get(name)
+            if name not in self.file_nodes and op is not None and op.agent_url == agent_url:
+                self.verified_operator_nodes.add(name)
             return "configured"
         if not self.config.register_nodes:
             raise RegistrationError("this broker does not take announced nodes (register_nodes: false)")
@@ -203,6 +341,18 @@ class Registry:
             was.seen_at = now
             self._touch()
             return "renewed"
+        if was and was.agent_url != agent_url:
+            # The agent token is shared by every agent, so it does not say this is the same one. Moving the node
+            # would send its services' lifecycle calls and admin tokens to the new address at the next reconcile.
+            # A lapse does not free the name either: an agent that restarts or is cut off for a while lapses too,
+            # and any host with the agent token could take its node. Only an operator's forget does (ADR-0012).
+            log.warning("node_announce_refused", node=name, agent_url=agent_url, held_by=was.agent_url)
+            last = self.refused.get(name)
+            self.refused[name] = RefusedAnnouncement(agent_url, now, last.count + 1 if last else 1)
+            raise NodeConflict(
+                f"node {name!r} is announced at {was.agent_url}: "
+                f"DELETE /nodes/{name} (caller token) before announcing it elsewhere"
+            )
         self.announced[name] = AnnouncedNode(agent_url, gpu, was.announced_at if was else now, now)
         self._apply_nodes()
         log.info("node_announced", node=name, agent_url=agent_url, gpu=gpu, was=was.agent_url if was else None)
@@ -210,15 +360,29 @@ class Registry:
         return "changed" if was else "added"
 
     def forget_node(self, name: str) -> bool:
+        """Forget an announced node. :class:`OperatorConflict` while operator services sit on it, as for an operator
+        node: they would point at a node that no longer exists."""
         if name in self.configured_nodes:
             return False  # the config file's, whatever an agent announced
-        if self.announced.pop(name, None) is None:
+        if name not in self.announced:
             return False
+        using = sorted(s.id for s in self.operator_services.values() if s.node == name)
+        if using:
+            raise OperatorConflict(f"node {name!r} still has operator services: {', '.join(using)}")
+        del self.announced[name]
         self.config.nodes.pop(name, None)
         self.inventory.pop(name, None)
+        self.refused.pop(name, None)
         log.info("node_forgotten", node=name)
         self.save()
         return True
+
+    def agent_token_allowed(self, name: str) -> bool:
+        """Whether the broker may send the agent token to node *name*'s agent: a config-file or announced node, or an
+        operator node whose agent announced from that URL (ADR-0015)."""
+        if name in self.file_nodes or (name in self.announced and name not in self.operator_nodes):
+            return True
+        return name in self.verified_operator_nodes
 
     def _apply_nodes(self) -> None:
         for name, node in self.announced.items():
@@ -251,11 +415,20 @@ class Registry:
         changed = _fingerprint(services) != _fingerprint(self.services)
         if not changed:
             services = self.services  # keep the objects the adapters already hold
+        configured_fp = [
+            *_fingerprint(self.configured),
+            *(f"token:{s.id}:{bool(s.headers())}" for s in self.configured),
+        ]
+        if configured_fp != self._configured_fp:  # an operator service came, went or changed: rebuild its adapter
+            self._configured_fp = configured_fp
+            changed = True
         for svc in services:  # tokens can change without the service doing so
             reg = self.tenants[svc.tenant]
             res = next(r for r in reg.manifest.residents if r.name == svc.resident)
             entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
-            svc.with_token(reg.token_for(entry.id if entry else None) if res.admin_auth else None)
+            # An announced node whose agent stopped renewing gets no admin token until it announces again.
+            send = res.admin_auth and not self.node_lapsed(svc.node)
+            svc.with_token(reg.token_for(entry.id if entry else None) if send else None)
         self.services, self.placements = services, placements
         self.config.services[:] = [*self.configured, *services]
         if changed:
@@ -281,8 +454,16 @@ class Registry:
                 # No container to look for (a host process): trust the manifest's node and port, never its host.
                 found = {node: None}
             else:
+                claimed = {
+                    t
+                    for inv in self.inventory.values()
+                    for e in inv
+                    if r.container and r.container in (e.name, e.service) and (t := self._claimant(e, reg))
+                }
                 why = (
-                    f"no agent reports container {r.container!r}"
+                    f"container {r.container!r} belongs to tenant {', '.join(sorted(claimed))}"
+                    if claimed
+                    else f"no agent reports container {r.container!r}"
                     if r.container
                     else "the manifest names no container, and the client did not say which container it runs in"
                 )
@@ -335,7 +516,9 @@ class Registry:
         resident that names none, the container the registering process runs in."""
         found: dict[str, ContainerEntry | None] = {}
         for node in self.config.nodes:
-            inv = self.inventory.get(node) or []
+            # Another tenant's own container (its client registered from inside it) is never this tenant's, whatever
+            # the manifest names: else B could have iris send B's token and lifecycle calls to A's container.
+            inv = [e for e in self.inventory.get(node) or [] if self._claimant(e, reg) is None]
             if r.container:
                 hits = [e for e in inv if e.name == r.container] or [e for e in inv if e.service == r.container]
             else:
@@ -347,6 +530,13 @@ class Registry:
             running = [e for e in hits if e.running]
             found[node] = (mine or running or sorted(hits, key=lambda e: e.name))[0]
         return found
+
+    def _claimant(self, entry: ContainerEntry, reg: Registration) -> str | None:
+        """The other tenant whose client registered from inside *entry*, if any."""
+        for tenant, other in self.tenants.items():
+            if other is not reg and any(_same_id(entry.id, cid) for cid in other.container_ids):
+                return tenant
+        return None
 
     # ── reads ────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -381,8 +571,18 @@ class Registry:
         out: list[dict[str, Any]] = []
         for s in self.config.services:
             row = s.model_dump(mode="json", exclude={"token_env"})
-            row["origin"] = "tenant" if isinstance(s, RegisteredService) else "config"
-            if isinstance(s, RegisteredService):
+            row["origin"] = (
+                "tenant"
+                if isinstance(s, RegisteredService)
+                else "operator"
+                if isinstance(s, OperatorService)
+                else "config"
+            )
+            if isinstance(s, OperatorService):
+                row["admin_token"] = bool(s.headers())
+                entry = next((e for e in self.inventory.get(s.node, []) if e.name == s.container), None)
+                row["managed"] = entry.managed if entry else None
+            elif isinstance(s, RegisteredService):
                 reg = self.tenants.get(s.tenant)
                 row["lapsed"] = bool(reg and self.lapsed(reg))
                 row["admin_token"] = bool(s.headers())
@@ -393,6 +593,10 @@ class Registry:
             out.append(row)
         return out
 
+    def _describe_refused(self, name: str) -> dict[str, Any] | None:
+        r = self.refused.get(name)
+        return {"agent_url": r.agent_url, "at": r.at, "count": r.count} if r else None
+
     def describe_nodes(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for name, cfg in self.config.nodes.items():
@@ -402,10 +606,18 @@ class Registry:
                     "name": name,
                     "agent_url": cfg.agent_url,
                     "gpu": cfg.gpu,
-                    "origin": "agent" if a else "config",
+                    "reserve_mb": cfg.reserve_mb,
+                    "headroom_mb": cfg.headroom_mb,
+                    "origin": "agent"
+                    if a
+                    else "operator"
+                    if name in self.operator_nodes and name not in self.file_nodes
+                    else "config",
                     "announced_at": a.announced_at if a else None,
                     "seen_at": a.seen_at if a else None,
+                    "lapsed": self.node_lapsed(name),
                     "containers": len(self.inventory[name]) if name in self.inventory else None,
+                    "refused": self._describe_refused(name),
                 }
             )
         return out
@@ -448,6 +660,13 @@ class Registry:
                     "seen_at": a.seen_at.isoformat(),
                 }
                 for n, a in self.announced.items()
+            },
+            "operator": {
+                "nodes": {n: node.model_dump(mode="json") for n, node in self.operator_nodes.items()},
+                "services": {
+                    i: {"service": s.model_dump(mode="json", exclude={"origin"}), "token": s._token}  # noqa: SLF001
+                    for i, s in self.operator_services.items()
+                },
             },
         }
         try:
@@ -494,8 +713,33 @@ class Registry:
                         datetime.fromisoformat(row["announced_at"]),
                         datetime.fromisoformat(row["seen_at"]),
                     )
+        operator = data.get("operator") or {}
+        for n, row in (operator.get("nodes") or {}).items():
+            try:
+                if not NODE_NAME.fullmatch(n) or n in self.file_nodes:
+                    raise ValueError("name taken by the config file" if n in self.file_nodes else "bad name")
+                self.operator_nodes[n] = NodeConfig.model_validate(row)
+                self.announced.pop(n, None)
+            except (TypeError, ValueError, ValidationError) as exc:
+                log.warning("operator_node_skipped", node=n, error=str(exc)[:300])
+        self._combine()
+        self._apply_nodes()  # announced nodes too: an operator service may sit on one
+        for i, row in (operator.get("services") or {}).items():
+            try:
+                svc = OperatorService.model_validate(row["service"])
+                if svc.id != i or any(s.id == i for s in self.file_services) or svc.node not in self.config.nodes:
+                    raise ValueError("id taken by the config file, or an unknown node")
+                self.operator_services[i] = svc.with_token(row.get("token") or None)
+            except (KeyError, TypeError, ValueError, ValidationError) as exc:
+                log.warning("operator_service_skipped", service=i, error=str(exc)[:300])
+        self._combine()
         self._apply_nodes()
-        log.info("registrations_loaded", tenants=sorted(self.tenants), nodes=sorted(self.announced))
+        log.info(
+            "registrations_loaded",
+            tenants=sorted(self.tenants),
+            nodes=sorted(self.announced),
+            operator=sorted([*self.operator_nodes, *self.operator_services]),
+        )
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────

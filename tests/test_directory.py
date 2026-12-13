@@ -89,6 +89,30 @@ def test_config_peers_win_and_are_validated() -> None:
         BrokerConfig.model_validate({**CONFIG, "peers": {"x": "http://u:p@h"}})
 
 
+@pytest.mark.parametrize("said", ["ok", "degraded", "starting"])
+@pytest.mark.parametrize("contract", [True, False], ids=["contract", "tolerant"])
+def test_a_503_is_starting_whatever_its_body_says(said, contract) -> None:
+    """cortex answers 503 for "starting" only, so a 503 claiming "ok" is refusing requests and is never read as up."""
+    body = {"status": said}
+    if contract:
+        body |= {"service_version": "1.0", "service": "s", "version": "1", "started_at": "2026-11-23T00:00:00Z"}
+    health = read_health(503, body)
+    assert (health.status, health.contract, health.error) == ("starting", contract, None)
+
+
+def test_down_comes_only_from_the_http_status_so_its_error_names_it() -> None:
+    """No body makes a 2xx answer down (neither ServiceHealth nor the tolerant read has a "down" status), so the error
+    "HTTP n" is always the code that caused it."""
+    assert read_health(200, {"status": "down"}).model_dump(include={"status", "error"}) == {
+        "status": "ok",
+        "error": None,
+    }
+    assert read_health(502, {"status": "ok"}).model_dump(include={"status", "error"}) == {
+        "status": "down",
+        "error": "HTTP 502",
+    }
+
+
 def test_read_health_takes_the_contract_and_tolerates_anything_else() -> None:
     # A body that is argus-cortex's ServiceHealth is read through that model.
     full = read_health(
@@ -408,3 +432,41 @@ async def test_a_rebuild_during_a_probe_drops_results_that_no_longer_apply() -> 
     assert d.entries[0].url.endswith(":8999") and d.entries[0].health is None
     await probe_then(here)  # rebuilt, unchanged: the live entry gets the result
     assert d.entries[0].health.status == "ok"
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [{"argus.peer": "nudenet"}, {"argus.peer": "nudenet", "argus.health": "/healthz"}],
+    ids=["port", "health-path"],
+)
+async def test_a_re_addressed_entry_drops_its_old_health_and_is_probed_next(labels) -> None:
+    # A container recreated under the same name at another port or health path: the old address's answer says nothing
+    # about the new one, so it is unread (not ranked by it) and due on the next probe.
+    seen: list[str] = []
+
+    def svc(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.url.port}{request.url.path}")
+        return httpx.Response(200, json={"status": "ok"})
+
+    d = Directory(BrokerConfig.model_validate(CONFIG), httpx.AsyncClient(transport=httpx.MockTransport(svc)))
+    d.rebuild({"rtx3090": [c("argus-retina-nudenet-1", (8080, 8130), labels={"argus.peer": "nudenet"})]})
+    await d.probe()
+    assert d.entries[0].health.status == "ok"
+    d.rebuild(
+        {
+            "rtx3090": [
+                c("argus-retina-nudenet-1", (8080, 8999 if "argus.health" not in labels else 8130), labels=labels)
+            ]
+        }
+    )
+    assert d.entries[0].health is None
+    await d.probe()
+    assert len(seen) == 2 and d.entries[0].health.status == "ok"
+    d.rebuild(
+        {
+            "rtx3090": [
+                c("argus-retina-nudenet-1", (8080, 8999 if "argus.health" not in labels else 8130), labels=labels)
+            ]
+        }
+    )
+    assert d.entries[0].health.status == "ok"  # unchanged: kept

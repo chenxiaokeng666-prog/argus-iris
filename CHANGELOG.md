@@ -4,6 +4,181 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-13
+
+### Added
+
+- The dashboard's **Manage** tab adds, edits and removes services and GPU hosts (the `/operator` routes) with the
+  operator token, and tests an address from the broker before saving it: each step passed or failed, and what to try
+  for the one that failed. `/registry` nodes gain `reserve_mb` and `headroom_mb`.
+- `deploy/standalone/`: one machine, one GPU, ComfyUI and Ollama, from the published image with nothing to clone or
+  build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
+  `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
+  leads with it, for Linux and macOS and in PowerShell for Windows, and says who iris is for and which platforms it
+  runs on (#115). The quickstart downloads its files from `main`, the latest release, so they match the `latest` image
+  they pull; the README's other links go to `dev`.
+- Operators can add, change and remove services and nodes over the API (`/operator/…`, ADR-0015), kept in the state
+  directory beside registrations; the config file still wins. `POST /operator/probe` says whether the broker reaches an
+  address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).
+  These routes need the new operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold; a standalone broker
+  generates it (`argus-iris token --operator`). `/health` gains `operator_token`.
+- `docs/compatibility.md`: platforms, several GPUs on one host (one agent, a node per `gpu` index), Docker, Podman and
+  processes outside containers, vLLM / llama.cpp / LM Studio through `adapter: external`, and taking a lease over plain
+  HTTP without the argus-cortex client (#119). `docs/operating.md` gains a Troubleshooting section: unreachable agents,
+  `nvml_error`, `docker_error`, services down, unattributed VRAM, closed write routes, an ignored `broker.env`, a
+  root-owned `iris-state` volume and refused announcements (#120).
+
+- Dashboard first run and modes (#116, #117).
+  - A broker with no nodes says so and links to **Connect → Add a GPU host**, instead of waiting for a first poll
+    that never comes.
+  - A report-only broker shows a `report-only` chip and no warm or evict buttons.
+  - A node's agent problems are worded as what to check, with a link to Troubleshooting: unreachable, no NVIDIA
+    driver, no Docker. The raw error is kept below.
+  - Empty rows say what would appear there.
+  - **Suite** is marked optional, and **Connect** leads with adding ComfyUI, Ollama or another service in `iris.yaml`.
+  - The agent's snapshot carries `docker_error`, and `/nodes` carries `nvml_error` and `docker_error` beside `error`.
+  - The token handling moved to `ui/token.js` (`getToken`, `askToken`, `authedFetch`, `onTokenChange`,
+    `setBrokerToken`) for every view that writes, with a caller and an operator kind, each in its own session
+    storage. With `/health`'s `caller_token` (#136) false, the dashboard says it is read-only and hides warm, evict and
+    forget.
+- Dashboard phone pass (#121). On a touch screen every button and tab is at least 44px tall, the small table buttons
+  included. The VRAM legend prints each block's size, which a touch screen could not reach in a block a few pixels
+  wide. The leases column `Held` is now `Duration`: for a queued lease it is how long it has waited.
+- A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
+  set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
+  gains `caller_token` (whether one is set, never the value).
+- `docs/adr/`: architecture decision records (cortex ADR-0001's MADR format), with an index, cortex's template and ten
+  records backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs, accepted (#83).
+- Property-based tests (Hypothesis, #110) for the eviction plan, the fit arithmetic, the queue's order, the policy
+  schedules (`Cron` compared with croniter, `parse_duration`) and the procfs readers, and a model-based test of the
+  lease lifecycle. `HYPOTHESIS_PROFILE=deep` runs thousands of examples; CI runs a fixed set. `hypothesis` and
+  `croniter` are dev dependencies only.
+
+### Changed
+
+- The standalone compose file generates the caller and operator tokens (`IRIS_GENERATE_CALLER_TOKEN: "1"`, ADR-0014)
+  in its `iris-state` volume, instead of commented-out lines for a `broker.env`. The quickstart says how to read them
+  (`docker compose exec broker argus-iris token`, `--operator`) and that `down -v` makes new ones. Settings such as
+  `IRIS_BIND` go in compose's own `.env`; no token goes through an `env_file` (ADR-0011).
+- The package description and `argus-iris --help` no longer say iris is only for the Argus suite (#118).
+- ADR-0012 (an announced node keeps its agent URL until an operator forgets it) is accepted (#131).
+- `/registry` shows a node's last refused announcement (`refused`: the URL it came from, when, and how many), so a
+  host whose address changed is seen as the cause of its lapse without reading the logs (#131).
+- **Breaking for hand-run brokers.** The broker's tokens no longer reach it through its container environment or the
+  suite file (ADR-0011, audit packs `pack-argus-iris-197a605726`, `pack-argus-iris-615931fc82`).
+  `deploy/broker.compose.yaml` passes no `ARGUS_GPU_BROKER_TOKEN`, `IRIS_AGENT_TOKEN`, `ARGUS_ADMIN_TOKEN` or
+  `RAG_CHAT_API_KEY` (`docker inspect` showed them), and mounts `${IRIS_SECRETS_DIR:-/etc/argus/iris}` instead of all of
+  `/etc/argus`, with `ARGUS_ENV_FILE=/etc/argus/iris/broker.env`. Before upgrading a hand-run broker, move its tokens
+  from `deploy/.env` or the suite file into that file (root, group 8120, mode 640; `docs/operating.md` "Tokens"), or it
+  starts with every token route closed. Octopus's deploy step writes the file from the same variables, and a changed
+  token now restarts the broker.
+- CI calls argus-ci at its `v1.0.0` release, pinned by commit SHA, instead of the moving `@v1` tag; Dependabot proposes each later argus-ci release as a PR.
+- The image runs as `iris` (uid 8120, group `argus`, gid 8120) instead of root. The broker's state directory
+  `/var/lib/argus-iris` belongs to it, so a new `iris-state` volume is writable; an existing one is root-owned and needs
+  `docker run --rm -v argus-iris_iris-state:/s busybox chown -R 8120:8120 /s` once (the staging broker's
+  `argus-iris-staging_iris-staging-state` likewise), or the broker logs `registrations_not_saved`. The agent keeps root
+  (`user: root` in `deploy/agent.compose.yaml`): it needs the Docker socket.
+- `deploy/broker.compose.yaml` mounts the suite file (argus-cortex ADR-0009): the directory `/etc/argus`, read-only,
+  with group 8120 (`argus`), replacing the commented-out file mount. The host file is `root:argus`, mode 640
+  (`python -m argus_cortex.settings --container`); a host without it still starts.
+- Requires argus-cortex 0.19 (`>=0.19,<0.20`).
+- The local `models.utcnow()` is gone: iris uses argus-cortex's `utc_now()`, the same aware-UTC `datetime` (#86).
+- An announced node whose agent has not renewed within `registration_ttl_s` is lapsed: its registered services get no
+  tenant admin token until the agent announces again. `/registry` nodes carry `lapsed`.
+- **Breaking for brokers without `ARGUS_GPU_BROKER_TOKEN`.** The lease routes (`POST /leases`, heartbeat, release)
+  and `POST`/`DELETE /tenants` need the caller token and answer 403 while it is unset on the broker; before, they were
+  open to anyone who reached :8120 (ADR-0013, pack `pack-argus-iris-b306dbd513`). Set the token on the broker and on
+  every caller (`ARGUS_GPU_BROKER_TOKEN`). cortex's client raises `BrokerError` on the 403 instead of falling back.
+  The report-only staging broker, which holds no tokens, now refuses leases and registrations too.
+- **Operators:** an announced node keeps its agent URL even once it has lapsed (ADR-0012, pack
+  `pack-argus-iris-d6b1359fff`). An announcement at another URL is a 409 until `DELETE /nodes/{name}` (caller token)
+  forgets the node. Before, any host holding the shared agent token could take over a lapsed node's name, and with it
+  the node's services and their tenants' admin tokens. A host whose address really changed needs that `DELETE` first.
+- CI runs argus-ci's suite rules (`suite-rules.yml` at v1.1.0). The 7 violations already on `dev` are in
+  `.suite-rules-baseline.json`, which may only shrink.
+- CI calls argus-ci at its `v1.2.0` release (python-ci and suite-rules). The baseline records the catalogue's two new
+  rules (`cortex-fs-copy`, `data-path-join`); neither has a hit here.
+- The image pins `python:3.11-slim` and uv (0.13.9) by digest (`PYTHON_IMAGE`, `UV_IMAGE` build args), and the
+  workflows pin every third-party action to a commit SHA. CI's `dh-shared` job runs the vendored checker only if its
+  sha256 matches `DH_SHARED_CHECKER_SHA256` in `ci.yml`; nothing fetched at run time is executed.
+- CI's token is read-only (`contents: read`) and `dh-shared` keeps no checkout credentials. In the release workflow
+  only the two PyPI publish jobs get `id-token: write`, and a pre-release tag (`v1.5.0-rc1`) no longer moves the
+  image's `latest`.
+- The agent checks its allowlist inside `Agent.act`, next to the Docker call, not only in the HTTP route.
+- A tenant's resident can no longer be placed on a container another tenant registered from (its
+  `X-Argus-Container-Id`); the placement says whose it is. `DELETE /tenants/{t}` with an unknown container id is a
+  404 and changes nothing.
+- Package metadata: Trove `Topic ::` classifiers, so PyPI lists the package under its subject. They reach PyPI with the next release.
+
+### Fixed
+
+- Operator entries (release review of #144):
+  - An operator service on an announced node now survives a broker restart.
+  - An operator node may no longer take an announced node's name. That returns 409, as an announcement may not
+    move a held node (ADR-0012).
+  - The agent token goes to an operator node only after an agent holding it has announced from that node's URL. Until
+    then, container actions there are refused with what to do (ADR-0015).
+  - Forgetting an announced node that operator services still use is refused (409).
+  - A node whose agent URL changes forgets the old machine's peaks and stops.
+  - The probe fails a malformed URL at the parse step instead of answering 500, and counts a redirect as a failure,
+    since iris follows none.
+  - Editing a service or node in **Manage** keeps a base URL's path and leaves out the scheme's default port.
+  - A token file that is not text is refused instead of stopping the broker at start.
+
+- Admission's eviction bookkeeping: a plan cut short (its lease left the queue, or the task was cancelled) no longer
+  counts residents it never reached as confirmed evictions; an evict callback that raises no longer leaves its lease
+  skipped by every pass until it expires; and a resume of a queued lease drops that lease's eviction plan. Packs
+  `pack-argus-iris-12f516825e`, `pack-argus-iris-8537bcf162`, `pack-argus-iris-d4bda3475c`.
+- A forgotten node's residents leave no peaks, residuals, over-`warm_mb` warnings or pending rewarms behind, so a host
+  announced again under that name starts from a clean ledger (pack `pack-argus-iris-466b26b7ce`).
+- A lease for a model that is being evicted for a queued lease is no longer admitted as if the model were loaded: its
+  weights count towards what it needs until the eviction ends, so it waits behind that lease instead of taking the
+  memory being freed for it. Found in review of the lease lifecycle model (#111).
+- A queued lease whose deadline passed between two ticks is refused when the queue is next served, not granted: the
+  deadline was only checked by `tick()`, so a request, release or finished eviction in that second could grant it
+  late. Found by the lease lifecycle model (#110).
+- A retried `request_id` is still answered with its lease after another lease record carrying the same `request_id`
+  (a `resume` of a lease the broker had forgotten) is pruned; pruning that record used to drop the newer lease's
+  entry, so the retry made a second lease (#110).
+- The agent's procfs readers no longer raise on a file they cannot parse, which failed the whole poll: a figure
+  written in digits `int()` refuses, a file that is not UTF-8, or a cgroup path the OS cannot open now read as "no
+  figure". A cgroup path with a `..` step anywhere (not only at its start) is unusable, and `read_anon_mb` reads
+  nothing for one (#110).
+- A tenant renewal without `X-Argus-Admin-Token` no longer erases the admin token an earlier registration stored.
+- An evictor that finishes at once no longer makes the queue re-admit leases it just granted (a running grant was
+  stamped "waiting for ... MB"); a long poll that times out no longer leaves its waiter behind.
+- The agent retries a `/proc/<pid>/cgroup` read that failed instead of leaving that process unattributed for good.
+- Evicting on a node forgotten mid-action answers 404 (`Broker.refresh` raises `UnknownNode`) instead of a `KeyError`.
+- A ComfyUI body of the wrong shape, or an external service URL httpx rejects (`InvalidURL`), is read as unreachable
+  instead of failing the whole poll round for every node.
+- An eviction of a resident with no measured footprint (0 MB) is never "confirmed" on free memory merely holding.
+- An NVML sampling failure no longer empties the agent's container and cgroup caches.
+- `tests/test_image.py` reads continued Dockerfile lines, `FROM --platform=...`, `$VAR` args and `COPY --chown ...
+  --from=`, treats a service with no `user` as its image's user, and sees a socket exposed through `/run` or `/var/run`.
+
+### Removed
+
+- `LENS_ADMIN_TOKEN` (`deploy/.env.example`, the broker compose file, the Octopus deploy step) and the example config's
+  `lens` service: argus-lens 0.16 registers itself and sends its own admin token. Its policy example matches the
+  registered resident, `lens-captioner`. A broker whose own config still lists lens with `token_env: LENS_ADMIN_TOKEN`
+  must take the token from the suite file, or drop the entry once lens 0.16 runs.
+- `ECHO_ADMIN_TOKEN` (`deploy/.env.example`, the broker compose file, the Octopus deploy step) and the example config's
+  argus-echo services (#80): echo's engines register themselves with their own admin token, XTTS on two nodes as
+  `xtts-<node>`, both answering target `xtts`. The example policy matches `rtx4060/xtts-rtx4060`. A broker whose own
+  config still lists echo with `token_env: ECHO_ADMIN_TOKEN` needs the token in the suite file, or the entries dropped
+  once its engines register (`ARGUS_GPU_BROKER_URL` set on them). `ARGUS_ADMIN_TOKEN` stays for configured services.
+
+### Fixed
+
+- Octopus deploys no longer finish "with warnings" on a host where the broker and the agent share a compose project: compose reported each as the other's orphan.
+- A directory entry recreated at another address (published port or `argus.health` path) no longer keeps the old address's health: it is ranked as unread and probed on the next round instead of a whole `directory_health_s` later.
+- The dashboard clears the summary card and GPU count when the registry forgets the last node.
+- iris can pin, extend and unload an embedding-only Ollama model: Ollama refuses `/api/generate` for one with 400, so
+  its keep_alive now goes through `/api/embed` with an empty input.
+- A malformed `/api/tags` body no longer drops an Ollama service whose `/api/ps` answered: its model list reads as
+  unknown.
+- The service directory reads a 503 as `starting` even when its body says `ok`.
+
 ## [0.2.4] - 2026-11-28
 
 Deployment tooling only: the package code is the same as 0.2.3.

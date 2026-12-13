@@ -143,6 +143,19 @@ async def test_poll_resolves_containers_and_memory(host) -> None:
     assert docker.calls.count(f"GET /containers/{COMFY_ID}/json") == 1
 
 
+async def test_a_failed_cgroup_read_is_retried_next_poll(host) -> None:
+    proc, _ = host
+    cgroup_file = proc / "100" / "cgroup"
+    line = cgroup_file.read_text()
+    cgroup_file.unlink()  # /proc not readable for that PID yet
+    agent = make_agent(host, FakeDocker())
+    snap = await agent.poll_once()
+    assert next(p for p in snap.processes if p.pid == 100).container is None
+    cgroup_file.write_text(line)
+    snap = await agent.poll_once()
+    assert next(p for p in snap.processes if p.pid == 100).container == "imagegen_comfyui"
+
+
 async def test_nvml_failure_keeps_idle_tracking(host) -> None:
     agent = make_agent(host, FakeDocker())
     await agent.poll_once()
@@ -150,6 +163,28 @@ async def test_nvml_failure_keeps_idle_tracking(host) -> None:
     snap = await agent.poll_once()
     assert snap.nvml_error and snap.processes == []
     assert len(agent.tracker._records) == 2
+
+
+async def test_nvml_failure_keeps_the_container_and_cgroup_caches(host) -> None:
+    docker = FakeDocker()
+    agent = make_agent(host, docker)
+    await agent.poll_once()
+    good = agent._sample
+    agent._sample = lambda: Sample(error="NVMLError: GPU is lost")
+    await agent.poll_once()
+    assert agent._containers and agent._pid_cgroup
+    agent._sample = good
+    await agent.poll_once()
+    assert docker.calls.count(f"GET /containers/{COMFY_ID}/json") == 1  # not inspected again after the hiccup
+
+
+async def test_act_refuses_a_container_off_the_allowlist_whoever_calls_it(host) -> None:
+    docker = FakeDocker()
+    agent = make_agent(host, docker)
+    with pytest.raises(PermissionError, match="allowlist"):  # ContainerNotAllowed
+        await agent.act("postgres", ContainerAction.STOP)
+    assert "POST /containers/postgres/stop" not in docker.calls
+    assert (await agent.act("imagegen_comfyui", ContainerAction.RESTART)).ok
 
 
 def test_snapshot_health_and_metrics(host) -> None:
@@ -238,10 +273,11 @@ async def test_docker_error_clears_once_docker_recovers(host) -> None:
     )
     await agent.poll_once()
     assert agent.docker_error and "HTTP 500" in agent.docker_error
+    assert agent.snapshot.docker_error == agent.docker_error  # the broker reads it from the snapshot
 
     down = False
     await agent.poll_once()
-    assert agent.docker_error is None
+    assert agent.docker_error is None and agent.snapshot.docker_error is None
 
 
 async def test_inventory_lists_every_container_with_ports_and_management(host) -> None:

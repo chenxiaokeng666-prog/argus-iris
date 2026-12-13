@@ -16,6 +16,7 @@ from pathlib import Path
 
 import httpx
 import structlog
+from argus_cortex import utc_now
 
 from argus_iris.broker.adapters import ServiceReading, build_adapter
 from argus_iris.broker.config import BrokerConfig, NodeConfig, ServiceConfig, report_only
@@ -32,10 +33,18 @@ from argus_iris.models import (
     Resident,
     ResidentSource,
     ServiceState,
-    utcnow,
 )
 
 log = structlog.get_logger("argus_iris.broker")
+
+
+class UnknownNode(LookupError):
+    """A node the broker does not (or no longer) know: forgotten through the registry while an action ran."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"no node {name!r}: it was forgotten")
+        self.node = name
+
 
 TICK_S = 1.0
 Event = tuple[str, NodeState | LeaseRecord]  # ("node", state) or ("lease", record), as the SSE stream names them
@@ -103,6 +112,8 @@ def compose_node(
         reachable=snapshot is not None,
         last_seen=last_seen,
         error=agent_error or (snapshot.nvml_error if snapshot else None),
+        nvml_error=snapshot.nvml_error if snapshot else None,
+        docker_error=snapshot.docker_error if snapshot else None,
     )
     state.services = [
         ServiceState(
@@ -270,10 +281,15 @@ class Broker:
             name: NodeState(name=name, agent_url=cfg.agent_url, reachable=False) for name, cfg in config.nodes.items()
         }
         self._last_seen: dict[str, object] = {}
+        # Each poll is numbered when it starts. A poll_once round and a refresh() after an action can overlap; the
+        # slower one must not write its older reading over the newer one (an evicted resident back, old free VRAM).
+        self._poll_seq = 0
+        self._applied_seq: dict[str, int] = {}  # node -> number of the poll its state came from
         self._over_warm: set[str] = set()  # residents warned for holding more than their service's warm_mb
         self._crowded: dict[str, set[str]] = {}  # node -> services flagged crowded out
         self._fingerprints: dict[str, dict] = {}
         self._subscribers: set[asyncio.Queue[Event]] = set()
+        self.dropped_events = 0  # events a slow subscriber did not have room for; the newest is kept
         self.polls = 0
         self.leases = LeaseBook(
             config,
@@ -298,6 +314,12 @@ class Broker:
         except Exception as exc:  # noqa: BLE001 - HTTP, JSON and validation failures all mean "agent unusable"
             return None, f"{type(exc).__name__}: {exc}"[:300]
 
+    async def _read_node(self, name: str, cfg: NodeConfig) -> tuple[NodeState, int]:
+        """Poll a node, numbered before the first await so _apply can tell which of two overlapping polls is newer."""
+        self._poll_seq += 1
+        seq = self._poll_seq
+        return await self._poll_node(name, cfg), seq
+
     async def _poll_node(self, name: str, cfg: NodeConfig) -> NodeState:
         services = self.config.services_on(name)
         snap_result, *readings = await asyncio.gather(
@@ -305,7 +327,7 @@ class Broker:
         )
         snapshot, error = snap_result
         if snapshot is not None and name in self.config.nodes:  # it may have been forgotten during the await
-            self._last_seen[name] = utcnow()
+            self._last_seen[name] = utc_now()
             self.registry.observe(name, snapshot.inventory)
         return compose_node(
             name,
@@ -316,9 +338,16 @@ class Broker:
             last_seen=self._last_seen.get(name),
         )
 
-    def _apply(self, name: str, state: NodeState) -> None:
+    def _apply(self, name: str, state: NodeState, seq: int | None = None) -> bool:
+        """Take *state* as the node's current state; False when it was not taken. *seq* is the poll's number
+        (_read_node): a poll that started before the one already applied is stale and dropped."""
         if name not in self.config.nodes:
-            return  # forgotten while this poll was in flight: do not bring it back
+            return False  # forgotten while this poll was in flight: do not bring it back
+        if seq is not None:
+            if seq < self._applied_seq.get(name, 0):
+                log.debug("stale_poll_dropped", node=name, poll=seq, applied=self._applied_seq[name])
+                return False
+            self._applied_seq[name] = seq
         for r in state.residents:
             r.tenant = self.leases.tenant_of(r)
         self.residency.annotate(state)
@@ -336,6 +365,7 @@ class Broker:
         if self._fingerprints.get(name) != fingerprint:
             self._fingerprints[name] = fingerprint
             self._publish(("node", state))
+        return True
 
     def _check_warm_mb(self, r: Resident) -> None:
         """Warn, once per resident, when it holds more than its service's configured ``warm_mb``: the figure is out of
@@ -420,16 +450,16 @@ class Broker:
 
     async def poll_once(self) -> None:
         names = list(self.config.nodes)
-        states = await asyncio.gather(*(self._poll_node(n, self.config.nodes[n]) for n in names))
-        for name, state in zip(names, states, strict=True):
-            self._apply(name, state)
+        readings = await asyncio.gather(*(self._read_node(n, self.config.nodes[n]) for n in names))
+        for name, (state, seq) in zip(names, readings, strict=True):
+            self._apply(name, state, seq)
         self.polls += 1
         if self.reconcile():
             # A registered service appeared or went with this poll's inventories: show it now, not a poll later.
             names = list(self.config.nodes)
-            states = await asyncio.gather(*(self._poll_node(n, self.config.nodes[n]) for n in names))
-            for name, state in zip(names, states, strict=True):
-                self._apply(name, state)
+            readings = await asyncio.gather(*(self._read_node(n, self.config.nodes[n]) for n in names))
+            for name, (state, seq) in zip(names, readings, strict=True):
+                self._apply(name, state, seq)
 
     def reconcile(self) -> bool:
         """Bring nodes, services and adapters in line with the registry (a registration, a lapse, an announced
@@ -442,20 +472,44 @@ class Broker:
                 old = self._adapters.get(s.id)
                 adapters[s.id] = old if old is not None and old.service is s else build_adapter(s)
             self._adapters = adapters
-        for name, cfg in self.config.nodes.items():
-            if name not in self.nodes:
-                self.nodes[name] = NodeState(name=name, agent_url=cfg.agent_url, reachable=False)
-        for name in set(self.nodes) - set(self.config.nodes):
+        # A node whose agent URL changed (an operator edit) may be another machine: forget it like a removed one.
+        moved = {
+            n for n, cfg in self.config.nodes.items() if n in self.nodes and self.nodes[n].agent_url != cfg.agent_url
+        }
+        for name in [*(set(self.nodes) - set(self.config.nodes)), *moved]:
             del self.nodes[name]
             self._fingerprints.pop(name, None)
             self._crowded.pop(name, None)
             self._last_seen.pop(name, None)
+            self._applied_seq.pop(name, None)
+            self._forget_residents(name)
+        for name, cfg in self.config.nodes.items():
+            if name not in self.nodes:
+                self.nodes[name] = NodeState(name=name, agent_url=cfg.agent_url, reachable=False)
         return changed
 
+    def _forget_residents(self, node: str) -> None:
+        """Drop what was learnt about a forgotten node's residents. A host announced again under that name may be
+        another machine, with other cards and services: its peaks must not judge room, nor an old warning stay
+        silenced, nor a stop it never made be undone by residency."""
+        prefix = f"{node}/"
+        for ledger in (self.peaks, self.residuals):
+            for rid in [rid for rid in ledger if rid.startswith(prefix)]:
+                del ledger[rid]
+        self._over_warm = {rid for rid in self._over_warm if not rid.startswith(prefix)}
+        services = {s.id for s in self.config.services}
+        for service_id in [sid for sid in self.stopped if sid not in services]:
+            del self.stopped[service_id]
+
     async def refresh(self, name: str) -> NodeState:
-        """Poll one node now (after an action, to see its effect) and publish the change."""
-        state = await self._poll_node(name, self.config.nodes[name])
-        self._apply(name, state)
+        """Poll one node now (after an action, to see its effect) and publish the change. Raises
+        :class:`UnknownNode` for a node not (or no longer) in the config: forgotten while the action ran."""
+        cfg = self.config.nodes.get(name)
+        if cfg is None:
+            raise UnknownNode(name)
+        state, seq = await self._read_node(name, cfg)
+        if not self._apply(name, state, seq):  # a poll that started later landed first: it is the newer state
+            return self.nodes.get(name, state)
         return state
 
     async def run(self) -> None:
@@ -503,8 +557,9 @@ class Broker:
         from argus_iris.broker.actions import ActionError, evict_resident  # noqa: PLC0415 - actions imports this module
 
         failed: list[str] = []
+        confirmed: list[str] = []  # what the plan did not reach (lease gone, task cancelled) is neither
         try:
-            for rid in resident_ids:
+            for i, rid in enumerate(resident_ids):
                 rec = self.leases.leases.get(lease_id)
                 if rec is None or rec.state != "queued":
                     break  # released, expired or refused meanwhile: evicting more would free memory for nobody
@@ -513,16 +568,30 @@ class Broker:
                 except ActionError as exc:
                     log.warning("admission_evict_failed", lease=lease_id, resident=rid, error=str(exc))
                     failed.append(rid)
+                except Exception:
+                    # Not a refusal but a fault (transport, a bug): nothing says this resident or the rest of the
+                    # plan was freed, so none of them may count as room. Nobody awaits this task: end it here.
+                    log.exception("admission_evict_crashed", lease=lease_id, resident=rid)
+                    failed.extend(resident_ids[i:])
+                    break
                 else:
                     if not result.confirmed:
                         failed.append(rid)
-                    elif result.action == "stop":
+                        continue
+                    confirmed.append(rid)
+                    if result.action == "stop":
                         self.stopped[result.service] = lease_id  # residency starts it again once the room is free
         finally:
-            self.leases.evictions_done(lease_id, failed)
+            self.leases.evictions_done(lease_id, failed, confirmed)
 
     def _publish(self, event: Event) -> None:
         for queue in list(self._subscribers):
+            if queue.full():
+                # Drop the oldest so a slow subscriber still sees the latest lease or node event.
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                self.dropped_events += 1
+                log.warning("subscriber_event_dropped", dropped=self.dropped_events)
             with contextlib.suppress(asyncio.QueueFull):
                 queue.put_nowait(event)
 

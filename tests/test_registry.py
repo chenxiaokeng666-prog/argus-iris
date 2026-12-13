@@ -13,7 +13,7 @@ from argus_cortex.gpu_wire import TenantManifest
 from fastapi.testclient import TestClient
 
 from argus_iris.broker.config import BrokerConfig, RegisteredService
-from argus_iris.broker.registry import RegistrationError, Registry, _same_id
+from argus_iris.broker.registry import NodeConflict, RegistrationError, Registry, _same_id
 from argus_iris.broker.state import Broker
 from argus_iris.models import ContainerEntry, GpuInfo, NodeSnapshot, PortMap
 from argus_iris.server.app import create_app
@@ -357,6 +357,60 @@ def test_several_processes_register_one_tenant() -> None:
     assert [s.id for s in reg.services] == ["xtts", "whisper"]  # containers still there: kept
 
 
+def test_sign_off_uses_the_id_register_stored() -> None:
+    """A container id register() discarded, or only the short form, still finds that instance."""
+    full = "ab" * 32
+    reg, _ = registry(services=[])
+    reg.register(ECHO, token="echo-admin", container_id="not-a-docker-id")
+    assert "" in reg.tenants["argus-echo"].instances
+    assert reg.forget("argus-echo", container_id="not-a-docker-id")
+    assert reg.lapsed(reg.tenants["argus-echo"])
+
+    reg, _ = registry(services=[])
+    reg.register(ECHO, container_id=full)
+    assert reg.forget("argus-echo", container_id=full[:12])
+    assert reg.lapsed(reg.tenants["argus-echo"])
+
+
+def test_signing_off_an_unknown_instance_changes_nothing(monkeypatch) -> None:
+    xtts_id = "a" * 64
+    reg, _ = registry(services=[])
+    reg.register(ECHO, container_id=xtts_id)
+    saves: list[None] = []
+    monkeypatch.setattr(reg, "save", lambda: saves.append(None))
+    assert not reg.forget("argus-echo", container_id="c" * 64)
+    assert not saves and not reg.lapsed(reg.tenants["argus-echo"])
+    assert reg.forget("argus-echo", container_id=xtts_id)
+    assert saves and reg.lapsed(reg.tenants["argus-echo"])
+
+
+def test_a_tenant_cannot_claim_another_tenants_container() -> None:
+    """echo registered from inside argus-echo-xtts; a second tenant naming that container gets no service on it."""
+    xtts_id = "a" * 64
+    reg, _ = registry(services=[])
+    reg.register(ECHO, token="echo-admin", container_id=xtts_id)
+    mallory = TenantManifest.model_validate(
+        {
+            "tenant": "mallory",
+            "residents": [
+                {
+                    "name": "grab",
+                    "adapter": "argus-http",
+                    "container": "argus-echo-xtts",
+                    "vram_mb": 1,
+                    "admin_auth": True,
+                }
+            ],
+        }
+    )
+    reg.register(mallory, token="mallory-admin", container_id="d" * 64)
+    reg.observe("rtx4060", [entry("argus-echo-xtts", (8141, 8141), id=xtts_id)])
+    reg.reconcile()
+    assert {(s.id, s.tenant) for s in reg.services} == {("xtts", "argus-echo")}
+    grab = next(p for p in reg.placements if p.tenant == "mallory")
+    assert grab.service is None and grab.reason == "container 'argus-echo-xtts' belongs to tenant argus-echo"
+
+
 def test_registration_file_keeps_instances(tmp_path: Path) -> None:
     reg, _ = registry(tmp_path)
     reg.register(ECHO, token="t1", container_id="a" * 64)
@@ -409,7 +463,122 @@ def test_a_changed_admin_token_is_a_change() -> None:
     assert reg.register(ECHO)
     assert not reg.register(ECHO)
     assert reg.register(ECHO, token="t\u00f6ken") and not reg.register(ECHO, token="t\u00f6ken")
-    assert reg.register(ECHO, token="other") and reg.register(ECHO)
+    assert reg.register(ECHO, token="other")
+    # A renewal that carries no token keeps the stored one: only a purge clears it.
+    assert not reg.register(ECHO)
+    assert reg.tenants["argus-echo"].token_for() == "other"
+
+
+def test_a_token_less_renewal_keeps_admin_auth() -> None:
+    reg, clock = registry(services=[])
+    reg.register(ECHO, token="echo-admin")
+    reg.observe("rtx4060", [entry("argus-echo-xtts", (8141, 8141))])
+    reg.reconcile()
+    clock.now += timedelta(seconds=60)
+    reg.register(ECHO)  # the client restarted without its admin token in the environment
+    reg.reconcile()
+    xtts = next(s for s in reg.services if s.id == "xtts")
+    assert xtts.headers() == {"Authorization": "Bearer echo-admin"}
+
+
+def test_a_lapsed_announced_node_gets_no_admin_token() -> None:
+    reg, clock = registry(services=[], registration_ttl_s=300)
+    assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "added"
+    reg.register(ECHO, token="echo-admin")
+    reg.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    reg.reconcile()
+    xtts = next(s for s in reg.services if s.id == "xtts")
+    assert xtts.node == "gtx1070" and xtts.headers() == {"Authorization": "Bearer echo-admin"}
+    # The agent stops renewing; the tenant keeps renewing. The token is withheld from that host.
+    clock.now += timedelta(seconds=301)
+    reg.register(ECHO, token="echo-admin")
+    reg.reconcile()
+    assert reg.node_lapsed("gtx1070") and xtts.headers() == {}
+    assert next(n for n in reg.describe_nodes() if n["name"] == "gtx1070")["lapsed"]
+    assert not reg.node_lapsed("rtx4060")  # configured nodes never lapse
+    # It announces again: the token comes back.
+    assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "renewed"
+    reg.reconcile()
+    assert xtts.headers() == {"Authorization": "Bearer echo-admin"}
+
+
+def test_an_announced_node_cannot_be_moved_to_another_agent_url() -> None:
+    """The agent token is shared, so a second announcement under a node's name is not proof it is the same agent:
+    taking it would send that node's services, and their admin tokens, to the new address. A lapse (an agent restart, a
+    partition) does not free the name either: only an operator's forget does (ADR-0012)."""
+    reg, clock = registry(services=[], registration_ttl_s=300)
+    assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "added"
+    reg.register(ECHO, token="echo-admin")
+    reg.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    reg.reconcile()
+    xtts = next(s for s in reg.services if s.id == "xtts")
+
+    clock.now += timedelta(seconds=200)
+    with pytest.raises(NodeConflict, match="DELETE /nodes/gtx1070"):
+        reg.announce("gtx1070", "http://198.51.100.7:9110")
+    reg.reconcile()
+    assert reg.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
+    assert xtts.base_url == "http://192.0.2.12:8141" and xtts.headers() == {"Authorization": "Bearer echo-admin"}
+    # The refused announcement renewed nothing: the node still lapses on its own agent's clock.
+    clock.now += timedelta(seconds=101)
+    assert reg.node_lapsed("gtx1070")
+    # Lapsed, the name is still held: another host with the agent token cannot take it, or the admin token with it.
+    with pytest.raises(NodeConflict):
+        reg.announce("gtx1070", "http://198.51.100.7:9110")
+    reg.reconcile()
+    assert reg.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
+    assert xtts.headers() == {}  # lapsed: no token for anybody until its own agent is back
+    # Its own agent coming back renews it, and the token follows to the address it always had.
+    assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "renewed"
+    reg.reconcile()
+    assert xtts.headers() == {"Authorization": "Bearer echo-admin"}
+    # A host that really moved is forgotten by an operator first.
+    assert reg.forget_node("gtx1070")
+    assert reg.announce("gtx1070", "http://198.51.100.7:9110") == "added"
+    with pytest.raises(NodeConflict):
+        reg.announce("gtx1070", "http://192.0.2.12:9110")
+    # The same agent may still say its GPU index changed.
+    assert reg.announce("gtx1070", "http://198.51.100.7:9110", gpu=1) == "changed"
+
+
+def test_moving_a_live_node_is_a_409_on_the_route(api) -> None:
+    client, broker = api
+    agent = {"Authorization": f"Bearer {AGENT}"}
+    assert client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://192.0.2.12:9110"}, headers=agent)
+    r = client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}, headers=agent)
+    assert r.status_code == 409 and "192.0.2.12" in r.json()["detail"]
+    assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
+    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    r = client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}, headers=agent)
+    assert r.status_code == 200 and r.json()["status"] == "added"
+
+
+def test_a_lapsed_node_at_another_url_is_a_409_and_shows_on_the_registry(api) -> None:
+    """ADR-0012 on the route: a lapse does not free the name, and /registry says what was refused until a forget."""
+    client, broker = api
+    agent = {"Authorization": f"Bearer {AGENT}"}
+    start = broker.registry.clock()
+    broker.registry.clock = lambda: start
+    body = {"name": "gtx1070", "agent_url": "http://192.0.2.12:9110"}
+    assert client.post("/nodes", json=body, headers=agent).json()["status"] == "added"
+    assert next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")["refused"] is None
+
+    later = start + timedelta(seconds=broker.config.registration_ttl_s + 1)
+    broker.registry.clock = lambda: later
+    moved = {"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}
+    for _ in range(2):
+        r = client.post("/nodes", json=moved, headers=agent)
+        assert r.status_code == 409 and "DELETE /nodes/gtx1070" in r.json()["detail"]
+    assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
+    node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
+    assert node["lapsed"] and node["agent_url"] == "http://192.0.2.12:9110"
+    assert node["refused"]["agent_url"] == "http://198.51.100.7:9110" and node["refused"]["count"] == 2
+    assert datetime.fromisoformat(node["refused"]["at"]) == later
+
+    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    assert client.post("/nodes", json=moved, headers=agent).json()["status"] == "added"
+    node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
+    assert node["refused"] is None and not node["lapsed"]
 
 
 @pytest.mark.parametrize("agent_up", [True, False])
@@ -444,3 +613,41 @@ async def test_a_forgotten_nodes_state_is_not_inherited() -> None:
     broker.registry.forget_node("gtx1070")
     broker.reconcile()
     assert "gtx1070" not in broker._crowded and "gtx1070" not in broker._last_seen
+
+
+async def test_a_forgotten_nodes_residents_leave_no_ledger_behind() -> None:
+    """A host announced again under a forgotten name may be another machine: the old one's peaks must not judge its
+    room, an old warning must not stay silenced, and residency must not rewarm a stop it never made."""
+    broker = Broker(
+        BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agents))
+    )
+    broker.registry.announce("gtx1070", "http://192.0.2.12:9110")
+    broker.registry.register(ECHO, token="echo-admin")
+    broker.registry.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    broker.reconcile()
+    assert any(s.id == "xtts" and s.node == "gtx1070" for s in broker.config.services)
+    broker.peaks |= {"gtx1070/xtts": 7000, "rtx3090/echo-xtts": 2000}
+    broker.residuals |= {"gtx1070/ollama/qwen3:8b": 300, "rtx3090/echo-xtts": 200}
+    broker._over_warm |= {"gtx1070/xtts", "rtx3090/echo-xtts"}
+    broker.stopped |= {"xtts": "L1", "echo-xtts": "L2"}
+
+    broker.registry.forget_node("gtx1070")
+    broker.reconcile()
+    assert broker.peaks == {"rtx3090/echo-xtts": 2000}
+    assert broker.residuals == {"rtx3090/echo-xtts": 200}
+    assert broker._over_warm == {"rtx3090/echo-xtts"}
+    assert broker.stopped == {"echo-xtts": "L2"}  # the other node's service keeps its rewarm
+
+
+async def test_refreshing_a_forgotten_node_is_a_clean_not_found() -> None:
+    broker = Broker(
+        BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agents))
+    )
+    broker.registry.announce("gtx1070", "http://192.0.2.12:9110")
+    broker.reconcile()
+    await broker.refresh("gtx1070")
+    broker.registry.forget_node("gtx1070")  # between the action resolving the node and its refresh
+    broker.reconcile()
+    with pytest.raises(LookupError, match="no node 'gtx1070': it was forgotten"):
+        await broker.refresh("gtx1070")
+    assert "gtx1070" not in broker.nodes

@@ -1,4 +1,4 @@
-"""argus-iris — VRAM-aware GPU lease broker for the Argus suite: priorities, schedules, keepalive and idle-kill across GPU nodes"""
+"""argus-iris — VRAM-aware GPU lease broker for homelabs and small GPU fleets: priorities, schedules, keepalive and idle-kill across NVIDIA cards, standalone or in the Argus suite"""
 
 from __future__ import annotations
 

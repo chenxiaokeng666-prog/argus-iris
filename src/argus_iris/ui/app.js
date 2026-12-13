@@ -3,9 +3,11 @@
 // re-read when a node changes (debounced) and every 20 s. The broker decides; this page only shows, and asks for a
 // warm, an evict or a forget.
 
+import { askToken, authedFetch, getToken, onTokenChange, setBrokerToken } from "./token.js";
+
 const api = (path) => new URL(`../${path}`, location.href);
 const $ = (sel, root = document) => root.querySelector(sel);
-const TOKEN_KEY = "iris-broker-token";
+const TROUBLESHOOTING = "https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#troubleshooting";
 const SLOTS = 8; // dh categorical slots: 1-7 name a service, the last is "other", where an 8th service folds
 
 const nodes = new Map(); // name -> NodeState (latest)
@@ -124,7 +126,9 @@ function renderBar(node, state) {
     seg.dataset.tipBody = `${gb(p.mb)} · ${pct(p.mb, L.total_mb)} of ${gb(L.total_mb)}${p.note ? `\n${p.note}` : ""}`;
     seg.append(el("span", { class: "seg-label", text: gb(p.mb) }));
     bar.append(seg);
-    legend.append(el("li", {}, el("span", { class: `sw ${p.cls}`, style: { "--c": p.c ?? "" } }), p.name));
+    // The legend carries each value too: a block a few pixels wide has no hover on a touch screen.
+    legend.append(el("li", {}, el("span", { class: `sw ${p.cls}`, style: { "--c": p.c ?? "" } }), p.name,
+      el("span", { class: "mb", text: gb(p.mb) })));
   }
   bar.setAttribute("aria-label", `${state.name} VRAM, ${gb(L.total_mb)} total: ` + parts.map((p) => `${p.name} ${gb(p.mb)}`).join(", "));
   requestAnimationFrame(() => fitLabels(bar));
@@ -176,7 +180,7 @@ function renderResidents(node, state) {
       el("td", { class: `state ${r.busy ? "busy" : ""}`, title: r.policy?.note ?? null }, st + exp,
         pol ? el("span", { class: `svc-err ${r.policy.enforce ? "" : "would"}`, text: pol }) : null),
       evictCell(r));
-  }) : noRows(7, "nothing resident"));
+  }) : noRows(7, "Nothing loaded on this GPU right now."));
 }
 
 // What the residency policy says: pinned, when idle-kill is due, what iris does next ("would" while not enforced).
@@ -196,7 +200,7 @@ function evictCell(r) {
   const freed = ["unloaded", "cpu"].includes(r.detail?.model_state);
   const stop = r.source === "external" && serviceById(r.service)?.evict_by === "stop";
   if (r.source === "process" || (r.source === "external" && !stop) || freed) return cell;
-  const btn = el("button", { type: "button", class: "btn ghost small", text: stop ? "Stop" : "Evict", disabled: r.busy,
+  const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "evict", text: stop ? "Stop" : "Evict", disabled: r.busy,
     title: r.busy ? "busy: iris never interrupts work"
       : stop ? "stop its container: its clients fall back elsewhere; Warm starts it again"
       : "free its VRAM (to CPU where the service can, else unload)" });
@@ -214,7 +218,7 @@ function warmCell(id) {
   const c = serviceById(id);
   const cell = el("td", { class: "actions" });
   if (!c || !(c.warm_path || c.container)) return cell;
-  const btn = el("button", { type: "button", class: "btn ghost small", text: "Warm", title: warmHint(c) });
+  const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "warm", text: "Warm", title: warmHint(c) });
   btn.addEventListener("click", () => runAction(`services/${encodeURIComponent(id)}/warm`, `warm:${id}`, btn, cell,
     { busyLabel: "Warming…", summary: warmSummary }));
   cell.append(btn);
@@ -237,7 +241,7 @@ function renderServices(node, state) {
       el("td", {}, s.id, c?.origin === "tenant" ? el("span", { class: "sub", text: `registered by ${c.tenant}` }) : null),
       el("td", { class: "meta", text: s.adapter }), status,
       el("td", { class: "num", title: "running / pending", text: q }), warmCell(s.id));
-  }) : noRows(5, "no services on this node"));
+  }) : noRows(5, "No services on this node. List ComfyUI, Ollama or others under services in iris.yaml."));
 }
 
 function renderNode(state) {
@@ -261,9 +265,12 @@ function renderNode(state) {
   const seen = $(".seen", node);
   seen.dataset.since = state.last_seen ?? "";
   seen.textContent = state.last_seen ? `seen ${dur(since(state.last_seen))} ago` : "never seen";
+  const problems = agentProblems(state);
   const err = $(".node-error", node);
-  err.hidden = !state.error;
-  err.textContent = state.error ? `${state.agent_url}: ${state.error}` : "";
+  err.hidden = !problems.length;
+  err.replaceChildren(...problems.map((p) => el("p", {}, el("strong", { text: p.what }), ` ${p.fix} `,
+    el("a", { href: TROUBLESHOOTING, target: "_blank", rel: "noopener", text: "Troubleshooting" }),
+    el("code", { class: "raw", text: p.raw }))));
 
   const L = state.ledger;
   const tiles = [];
@@ -284,6 +291,29 @@ function renderNode(state) {
   renderResidents(node, state);
   renderServices(node, state);
   renderLeases(state.name);
+}
+
+// What the node's agent cannot do, worded as what to check. The raw error stays visible for a bug report.
+// An older broker sends only `error` (unreachable, else NVML's), never nvml_error or docker_error.
+function agentProblems(s) {
+  const out = [];
+  if (!s.reachable) {
+    out.push({ what: `The broker cannot reach this node's agent at ${s.agent_url}.`,
+      fix: "Check that the agent is running and listens on an address the broker can reach.", raw: s.error ?? "unreachable" });
+    return out;
+  }
+  const nvml = s.nvml_error ?? s.error;
+  if (nvml) {
+    out.push(/LibraryNotFound|DriverNotLoaded|NoPermission|NotSupported/.test(nvml)
+      ? { what: "The agent cannot see the NVIDIA driver, so there is no GPU reading.",
+        fix: "Check that nvidia-smi works on the host; in Docker, that the NVIDIA Container Toolkit is installed and the agent gets the GPU.", raw: nvml }
+      : { what: "The agent could not read the GPU through NVML.", fix: "Its next poll retries; if this stays, check the driver.", raw: nvml });
+  }
+  if (s.docker_error) {
+    out.push({ what: "The agent cannot reach Docker, so GPU processes show by PID and containers cannot be started or stopped.",
+      fix: "Mount /var/run/docker.sock into the agent, or ignore this if nothing on this host runs in Docker.", raw: s.docker_error });
+  }
+  return out;
 }
 
 // Progress is what the caller reports with its heartbeat (cortex GpuLease.report_progress); the broker only relays it.
@@ -340,8 +370,18 @@ function renderLeases(name) {
         stall ? el("span", { class: "svc-err", text: stall }) : null,
         // A queued lease says what it waits for (evicting X, waiting for N MB): the point of looking at the queue.
         l.state === "queued" && l.reason ? el("span", { class: "svc-err", text: l.reason }) : null));
-  }) : noRows(7, "no leases"));
+  }) : noRows(7, "No leases. A job that asks iris for GPU memory before it starts shows up here."));
   renderSummary();
+}
+
+function showNoNodes() {
+  let p = $("#placeholder");
+  if (!p) $("#nodes").append((p = el("p", { class: "empty", id: "placeholder" })));
+  p.classList.add("first-run");
+  p.replaceChildren(
+    el("strong", { text: "No GPU hosts yet." }),
+    " iris watches GPUs through an agent on each host. List a node in iris.yaml, or start an agent with this broker's URL and it announces itself. ",
+    el("a", { href: "#connect", class: "btn", "data-show": "add-host", text: "Add a GPU host" }));
 }
 
 function placeNode(node, name) {
@@ -534,6 +574,8 @@ async function loadRegistry() {
   renderRegistry();
   renderSuite();
   renderAgents();
+  renderSummary(); // even with no node left to render it through renderNode
+  if (!nodes.size && !registry.nodes.length) showNoNodes();
   for (const s of nodes.values()) renderNode(s); // origins, warm buttons and colours follow the registry
 }
 function scheduleRegistry(ms = 1500) {
@@ -558,28 +600,27 @@ const lastResult = new Map(); // action key -> result element (kept across re-re
 const warmSummary = (b) => (b.up ? "" : "still down: ")
   + (b.detail ?? [b.started_container && "container started", b.warmed && "warmed", `up after ${b.waited_s.toFixed(1)}s`].filter(Boolean).join(", "));
 async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary }) {
-  let token = sessionStorage.getItem(TOKEN_KEY);
-  if (!token) token = await askToken();
-  if (!token) return null;
+  if (!getToken() && !(await askToken())) return null; // the token dialog was cancelled
   const label = btn.textContent;
   btn.disabled = true;
   btn.setAttribute("aria-busy", "true");
   btn.textContent = busyLabel;
   let msg, ok = false;
   try {
-    const res = await fetch(api(path), { method, headers: { Authorization: `Bearer ${token}` } });
+    const res = await authedFetch(api(path), { method });
+    if (!res) return null;
     const body = await res.json().catch(() => ({}));
-    if (res.status === 401) { sessionStorage.removeItem(TOKEN_KEY); showTokenState(); }
     ok = res.ok && body.up !== false && body.confirmed !== false;
     msg = el("span", { class: `result ${ok ? "ok" : "err"}`, role: "status",
       text: res.ok ? summary(body) : `${res.status}: ${body.detail ?? res.statusText}` });
   } catch (e) {
     msg = el("span", { class: "result err", role: "status", text: String(e) });
+  } finally {
+    btn.disabled = false;
+    btn.removeAttribute("aria-busy");
+    btn.textContent = label;
   }
   lastResult.set(key, msg);
-  btn.disabled = false;
-  btn.removeAttribute("aria-busy");
-  btn.textContent = label;
   cell.querySelector(".result")?.remove();
   cell.append(msg.cloneNode(true));
   return ok;
@@ -602,35 +643,16 @@ async function forget(path, key, btn, cell, title, body) {
   if (ok) loadRegistry();
 }
 
-// ---------- token dialog ----------
-const dlg = $("#token-dialog");
-let tokenResolve = null;
-function askToken() {
-  $("#token-input").value = sessionStorage.getItem(TOKEN_KEY) ?? "";
-  dlg.returnValue = "";
-  dlg.showModal();
-  return new Promise((r) => (tokenResolve = r));
-}
-function showTokenState() {
-  const set = Boolean(sessionStorage.getItem(TOKEN_KEY));
-  $("#token-btn").textContent = set ? "Broker token ✓" : "Broker token";
-  $("#token-state").textContent = set ? "set for this tab" : "not set";
-}
+// ---------- token ----------
+// A broker with no caller token refuses every write: say so once and hide the buttons (CSS, body[data-writes]).
 $("#token-btn").addEventListener("click", () => askToken());
-$("#token-clear").addEventListener("click", () => { sessionStorage.removeItem(TOKEN_KEY); $("#token-input").value = ""; dlg.close(""); });
-$("#token-form").addEventListener("submit", (e) => {
-  if (e.submitter?.value !== "save") return;
-  const v = $("#token-input").value.trim();
-  if (v) sessionStorage.setItem(TOKEN_KEY, v);
+onTokenChange(({ token, broker }) => {
+  document.body.dataset.writes = broker === false ? "off" : "on";
+  $("#readonly").hidden = broker !== false;
+  $("#token-btn").hidden = broker === false;
+  $("#token-btn").textContent = token ? "Broker token ✓" : "Broker token";
+  $("#token-state").textContent = token ? "set for this tab" : "not set";
 });
-dlg.addEventListener("close", () => {
-  const v = dlg.returnValue === "save" ? sessionStorage.getItem(TOKEN_KEY) : null;
-  dlg.returnValue = "";
-  tokenResolve?.(v);
-  tokenResolve = null;
-  showTokenState();
-});
-showTokenState();
 
 // ---------- tabs ----------
 // Selection follows focus (arrow keys, Home, End). Hidden panels stay findable with find-in-page where supported.
@@ -662,8 +684,18 @@ for (const tab of tabs) {
   panelOf(tab).addEventListener("beforematch", () => select(tab));
 }
 for (const t of tabs) if (t.getAttribute("aria-selected") !== "true") panelOf(t).hidden = "until-found";
-// A summary card links to its node: show the GPUs view first.
-document.addEventListener("click", (e) => { if (e.target.closest?.('a[href^="#node-"]')) select(tabs[0]); });
+// A summary card links to its node: show the GPUs view first. A link to a view (#connect) opens that view.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest?.("a[href^='#']");
+  if (!a) return;
+  if (a.getAttribute("href").startsWith("#node-")) return select(tabs[0]);
+  const tab = tabs.find((t) => `#${t.id.replace("tab-", "")}` === a.getAttribute("href"));
+  if (!tab) return;
+  e.preventDefault();
+  select(tab, true);
+  const card = a.dataset.show && document.getElementById(a.dataset.show);
+  if (card) { card.scrollIntoView({ block: "start" }); card.focus({ preventScroll: true }); }
+});
 {
   let saved = null;
   try { saved = sessionStorage.getItem("iris-tab"); } catch { /* ignore */ }
@@ -722,6 +754,12 @@ function renderSnippets() {
     "# only if its manifest has admin_auth residents (usually already set):",
     "ARGUS_ADMIN_TOKEN=<the service's own admin token>",
   ].join("\n");
+  const node = order[0] ?? "gpu0";
+  $("#snippet-yaml").textContent = [
+    "services:",
+    `  - { id: comfyui, node: ${node}, adapter: comfyui, base_url: "http://127.0.0.1:8188", container: comfyui }`,
+    `  - { id: ollama, node: ${node}, adapter: ollama, base_url: "http://127.0.0.1:11434" }`,
+  ].join("\n");
   $("#snippet-agent").textContent = [
     "IRIS_AGENT_NODE=<a short name for this GPU, e.g. gtx1070>",
     "IRIS_AGENT_TOKEN=<the broker's IRIS_AGENT_TOKEN>",
@@ -772,12 +810,19 @@ async function boot() {
     config = c;
     order.push(...Object.keys(c.nodes));
     $("#version").textContent = `v${h.version}`;
+    setBrokerToken(h.caller_token);
+    setBrokerToken(h.operator_token, "operator");
+    renderSnippets();
+    $("#report-only").hidden = !h.report_only;
+    document.body.toggleAttribute("data-report-only", Boolean(h.report_only)); // warm and evict answer 403: no buttons
+    // No node in the config: the first one comes from an agent announcing itself, which may never happen. Say how.
+    if (!order.length) showNoNodes();
     const mode = $("#mode");
     mode.textContent = c.admission === "enforce" ? "admission · enforce" : "observe-only";
     mode.dataset.mode = c.admission;
     mode.title = c.admission === "enforce" ? "admission enforced: leases queue, spill and evict" : "observe-only: every lease is granted, and whether it would have fit is recorded";
   } catch (e) {
-    $("#placeholder").textContent = `Could not reach the broker: ${e}`;
+    $("#placeholder")?.replaceChildren(`Could not reach the broker: ${e}`);
   }
   loadRegistry();
   const live = $("#live");

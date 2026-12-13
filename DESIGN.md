@@ -283,7 +283,10 @@ admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-
 services. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
 registration; its services stay while their containers exist, since iris may have stopped them, and go when the
 container is removed. Agents announce themselves the same way (`POST /nodes`, with the agent token), so a new GPU host
-needs no broker config. Starting a registered container still needs that host's consent: its agent's allowlist, or the
+needs no broker config. An announcement cannot move a known node to another URL, lapsed or not (409): the node's
+services and their admin tokens would follow it, and the shared agent token does not say it is the same agent. An
+operator forgets it first (`DELETE /nodes/{name}`, caller token; ADR-0012).
+Starting a registered container still needs that host's consent: its agent's allowlist, or the
 `argus.iris.manage` label where the agent opted in to it (`IRIS_AGENT_MANAGE_LABEL`).
 
 ```yaml
@@ -311,7 +314,8 @@ use a GPU.
 The lease and manifest models are `argus_cortex.gpu_wire` (`LeaseRequest`, `LeaseStatus`, `Heartbeat`,
 `HeartbeatReply`, `LeaseRelease` at `lease_version` 1.0; `TenantManifest` at `tenant_version` 1.0), with committed
 schemas `gpu-lease-schema.json` and `gpu-tenant-schema.json`. Iris imports them; it does not define its own. Writes go
-through cortex's `WriteGuard` and take an optional `Authorization: Bearer <ARGUS_GPU_BROKER_TOKEN>`.
+through cortex's `WriteGuard` and need `Authorization: Bearer <ARGUS_GPU_BROKER_TOKEN>`; with that token unset on the
+broker they are refused with 403 (ADR-0013).
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -323,6 +327,8 @@ through cortex's `WriteGuard` and take an optional `Authorization: Bearer <ARGUS
 | `DELETE` | `/tenants/{tenant}` | Sign off: the registration lapses now. `?purge=true` drops it and its services at once. |
 | `GET` | `/services`, `/registry` | Every service with its origin (`config` or `tenant`); registered tenants with where each resident landed or why not, and nodes with theirs. |
 | `POST` | `/nodes` | An agent announces its node (agent token). `DELETE /nodes/{name}` forgets an announced one. |
+| `GET`, `PUT`, `DELETE` | `/operator`, `/operator/nodes/{name}`, `/operator/services/{id}` | Services and nodes an operator adds (operator token, not the caller's; ADR-0015). Kept in the state directory; the config file wins. |
+| `POST` | `/operator/probe` | Whether the broker reaches a URL (name, TCP, HTTP), with what to try for the step that fails (operator token). |
 | `GET` | `/directory`, `/directory/{peer}`, `/directory/sd` | Service directory (#48): containers labelled `argus.peer` with URL and health; peer lookup (caller token); Prometheus http_sd. |
 | `GET` | `/nodes`, `/residents`, `/queue`, `/stats` | State for the dashboard and for operators. |
 | `POST` | `/services/{id}/warm` | Manual: start the service's container through its agent if the service is down, wait for its health check, then call its `warm_path`. A stopped service has no resident, so this targets the service. |

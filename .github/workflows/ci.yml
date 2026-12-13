@@ -10,10 +10,57 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@228c93a6f330f26e4f96ef218b03997186a502de # v1.2.0
     with:
       ruff-version: "0.15.16"
       test-extras: "dev"
 
+  suite-rules:
+    # argus-ci suite rules: lint rules that each eliminate a finding class. New violations fail;
+    # existing ones are in .suite-rules-baseline.json, which may only shrink.
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@228c93a6f330f26e4f96ef218b03997186a502de # v1.2.0
+
+  # python-ci.yml already runs ruff, but as ``uvx "$RUFF"``, which the readiness scan does not see.
+  # This job is the same ``make lint`` a person runs, named so that scan can see it.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: make lint
+
+  # src/argus_iris/ui/vendor/dh is dh-shared, copied from dragonhound-site/shared
+  # (scripts/sync-shared.mjs is the checker). Fails if a pinned file was edited.
+  # Iris vendors dh-tokens.css and dh-theme.js at 1.2.8 and leaves the rest of
+  # that release in .dh-shared.json "omitted". A newer published release is a
+  # warning (--allow-outdated), not a failure; re-sync is its own change.
+  # The checker is the vendored copy, run only if its sha256 matches the one
+  # pinned here, in the workflow: a change to vendor/dh cannot edit the checker
+  # that judges it without also changing this file, and nothing fetched at run
+  # time is executed. A re-sync updates DH_SHARED_CHECKER_SHA256 with it. The
+  # upstream manifest is data, not code: it only says whether a newer release
+  # exists; the vendored files are checked against the lock in this repo.
+  dh-shared:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DH_SHARED_CHECKER_SHA256: 97332d1cc1936ddbeff665a2799a8aff29827c3ef49873cdd2203a72abe1a1c5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - run: |
+          checker=src/argus_iris/ui/vendor/dh/sync-shared.mjs
+          echo "$DH_SHARED_CHECKER_SHA256  $checker" | sha256sum --check --strict -
+          node "$checker" --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated

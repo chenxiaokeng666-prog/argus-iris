@@ -1,4 +1,8 @@
-"""``argus-iris``: run the broker or a node agent."""
+"""``argus-iris``: run the broker or a node agent.
+
+``serve`` calls ``argus_cortex.settings.apply()`` for the token names the config gives, and no others; the agent never
+reads the suite file.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +18,11 @@ except ModuleNotFoundError as exc:
         "pip install 'argus-iris[server,cli]' (broker) or 'argus-iris[agent,cli]' (node agent)"
     ) from None
 
-app = typer.Typer(no_args_is_help=True, add_completion=False, help="VRAM-aware GPU lease broker for the Argus suite.")
+app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    help="VRAM-aware GPU lease broker: share NVIDIA cards between GPU services.",
+)
 
 
 @app.command()
@@ -36,7 +44,12 @@ def serve(
     # agent_token_env, each service's token_env). Take those, and only those, from the suite file where the
     # environment sets none. The names are logged, never a value.
     cfg = load_config(config)
-    names = {cfg.caller_token_env, cfg.agent_token_env, *(s.token_env for s in cfg.services if s.token_env)}
+    names = {
+        cfg.caller_token_env,
+        cfg.agent_token_env,
+        cfg.operator_token_env,
+        *(s.token_env for s in cfg.services if s.token_env),
+    }
     applied = settings.apply(names)
     if applied:
         typer.echo(f"suite settings: {', '.join(applied)} read from the suite file", err=True)
@@ -54,6 +67,36 @@ def agent(
     from argus_iris.agent.app import create_app  # noqa: PLC0415
 
     uvicorn.run(create_app(), host=host, port=port)
+
+
+@app.command()
+def token(
+    config: Path = typer.Option(None, "--config", "-c", envvar="IRIS_CONFIG", help="Broker YAML config."),
+    operator: bool = typer.Option(False, "--operator", help="The operator token (the dashboard's Manage tab)."),
+) -> None:
+    """Print the caller token the broker generated (IRIS_GENERATE_CALLER_TOKEN=1, ADR-0014), for the dashboard and
+    for callers' ARGUS_GPU_BROKER_TOKEN; ``--operator`` prints the operator token instead. Run it where the broker
+    runs: ``docker compose exec broker argus-iris token``."""
+    from argus_iris.broker.caller_token import TokenFileRefused, read_token, token_path  # noqa: PLC0415
+    from argus_iris.broker.config import load_config  # noqa: PLC0415
+
+    path = token_path(load_config(config), operator=operator)
+    if path is None:
+        typer.echo("no state directory (IRIS_STATE_DIR), so no generated token", err=True)
+        raise typer.Exit(1)
+    try:
+        value = read_token(path)
+    except TokenFileRefused as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if value is None:
+        typer.echo(
+            f"no generated token at {path}: the broker makes one at start only with IRIS_GENERATE_CALLER_TOKEN=1 and "
+            "no token set (a token file's or the environment's is used instead)",
+            err=True,
+        )
+        raise typer.Exit(1)
+    typer.echo(value)
 
 
 @app.command()

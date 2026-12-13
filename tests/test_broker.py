@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -141,6 +142,42 @@ async def test_poll_composes_residents_and_ledger() -> None:
     assert d.ledger is not None and d.ledger.admissible_mb == min(900 - 512, 8188 - 512 - 6400)
 
 
+async def test_a_slow_poll_does_not_overwrite_a_newer_refresh() -> None:
+    """A poll_once round still waiting on its snapshot must not write its older reading over what a refresh() after
+    an eviction has already applied: lens would come back and admission would plan with the old free VRAM."""
+    plain = network()
+    release = asyncio.Event()
+    started = asyncio.Event()
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        if str(request.url) == "http://rtx3090:9110/snapshot":
+            calls += 1
+            if calls == 1:  # the background round: held until the refresh has landed, then answers as before
+                started.set()
+                await release.wait()
+                procs = [proc(1, 7352, "imagegen_comfyui", 400), proc(2, 2254, "lens", 30)]
+                return httpx.Response(200, json=snapshot("rtx3090", 24576, 13000, procs))
+            procs = [proc(1, 7352, "imagegen_comfyui", 400)]  # the refresh: lens evicted
+            return httpx.Response(200, json=snapshot("rtx3090", 24576, 15254, procs))
+        return await plain._transport.handle_async_request(request)
+
+    broker = Broker(
+        BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    slow = asyncio.create_task(broker.poll_once())
+    await started.wait()
+    fresh = await broker.refresh("rtx3090")
+    assert [r.service for r in fresh.residents if r.vram_mb] == ["comfyui"]
+    release.set()
+    await slow
+    m = broker.nodes["rtx3090"]
+    assert [r.service for r in m.residents if r.vram_mb] == ["comfyui"], "the stale poll brought lens back"
+    assert m.gpu is not None and m.gpu.free_mb == 15254
+    assert broker.nodes["rtx4060"].reachable  # the other node in that round still applied
+
+
 async def test_busy_comfyui_is_never_idle() -> None:
     broker = Broker(BrokerConfig.model_validate(CONFIG), client=network(comfy_queue=1))
     await broker.poll_once()
@@ -167,6 +204,21 @@ async def test_unreachable_agent_keeps_ollama_residents() -> None:
     assert not d.reachable and "ConnectError" in (d.error or "")
     assert d.ledger is None
     assert [r.model for r in d.residents] == ["hf.co/inclusionAI/SingGuard-4b-GGUF:Q4_K_M"]
+
+
+async def test_a_full_subscriber_keeps_the_newest_event() -> None:
+    broker = Broker(BrokerConfig.model_validate(CONFIG), client=network())
+    async with broker.subscribe() as queue:
+        node = broker.nodes["rtx3090"]
+        for _ in range(queue.maxsize):
+            broker._publish(("node", node))
+        assert queue.full()
+        newest = broker.nodes["rtx4060"]
+        broker._publish(("node", newest))
+        last = None
+        while not queue.empty():
+            last = queue.get_nowait()
+        assert last == ("node", newest)
 
 
 async def test_events_published_only_on_change() -> None:
@@ -241,6 +293,24 @@ def test_report_only_forces_observe(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 def test_example_config_loads() -> None:
     load_config(Path(__file__).parent.parent / "deploy" / "iris.example.yaml")
+
+
+def test_standalone_example_matches_its_compose_file() -> None:
+    """The README quickstart's three files (deploy/standalone) agree: the node is the agent's, at the agent's port,
+    and nothing is enforced."""
+    import yaml  # noqa: PLC0415
+
+    from argus_iris.broker.policy import load_policy  # noqa: PLC0415
+
+    root = Path(__file__).parent.parent / "deploy" / "standalone"
+    cfg = load_config(root / "iris.yaml")
+    agent = yaml.safe_load((root / "compose.yaml").read_text())["services"]["agent"]["environment"]
+    assert cfg.admission == "observe"
+    assert list(cfg.nodes) == [agent["IRIS_AGENT_NODE"]]
+    assert cfg.nodes[agent["IRIS_AGENT_NODE"]].agent_url == "http://127.0.0.1:9110"
+    assert agent["IRIS_AGENT_PORT"] == "${IRIS_AGENT_PORT:-9110}"
+    policy = load_policy(root / "policy.yaml")
+    assert policy.residents and not any(r.enforce for r in policy.residents)
 
 
 def test_parse_health_reads_the_resident_contract() -> None:
@@ -341,3 +411,23 @@ def test_route_paths_must_be_absolute(path: str) -> None:
     svc = {**CONFIG["services"][1], "unload_path": path}
     with pytest.raises(ValidationError):
         BrokerConfig.model_validate({**CONFIG, "services": [svc]})
+
+
+def test_a_node_carries_what_its_agent_cannot_read(monkeypatch) -> None:
+    from argus_iris.broker.config import NodeConfig  # noqa: PLC0415
+    from argus_iris.broker.state import compose_node  # noqa: PLC0415
+
+    snap = NodeSnapshot(
+        node="gpu0",
+        taken_at=datetime.now(UTC),
+        agent_version="x",
+        gpus=[],
+        processes=[],
+        nvml_error="NVMLError_LibraryNotFound: NVML Shared Library Not Found",
+        docker_error="docker unreachable: [Errno 2] No such file or directory",
+    )
+    state = compose_node("gpu0", NodeConfig(agent_url="http://a:9110"), [], snap)
+    assert state.reachable and state.nvml_error.startswith("NVMLError_LibraryNotFound")
+    assert state.docker_error.startswith("docker unreachable") and state.error == state.nvml_error
+    gone = compose_node("gpu0", NodeConfig(agent_url="http://a:9110"), [], None, agent_error="ConnectError: refused")
+    assert (gone.error, gone.nvml_error, gone.docker_error) == ("ConnectError: refused", None, None)

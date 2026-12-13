@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 import httpx
 import structlog
@@ -29,9 +29,11 @@ from argus_cortex.gpu_wire import ResidentActionReply, ResidentBusyReply
 from pydantic import BaseModel, ValidationError
 
 from argus_iris.broker.config import ServiceConfig
-from argus_iris.broker.residency import RESIDUAL_SLACK_MB, on_gpu
-from argus_iris.broker.state import Broker
+from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, on_gpu
 from argus_iris.models import NodeState, Resident, ResidentSource
+
+if TYPE_CHECKING:
+    from argus_iris.broker.state import Broker
 
 log = structlog.get_logger("argus_iris.actions")
 
@@ -65,7 +67,16 @@ async def _start_container(broker: Broker, svc: ServiceConfig) -> None:
 
 async def container_action(broker: Broker, svc: ServiceConfig, action: Literal["start", "stop", "restart"]) -> None:
     """Ask the node's agent to start, stop or restart *svc*'s container (the agent's own allowlist still applies)."""
-    node = broker.config.nodes[svc.node]
+    node = broker.config.nodes.get(svc.node)
+    if node is None:
+        raise ActionError(f"cannot {action} {svc.container}: node {svc.node!r} is not known", 409)
+    if not broker.registry.agent_token_allowed(svc.node):
+        raise ActionError(
+            f"cannot {action} {svc.container}: node {svc.node!r} was added from Manage, and its agent has not yet "
+            f"announced itself from {node.agent_url}, so iris does not send it the agent token (ADR-0015). Start the "
+            f"agent with IRIS_AGENT_NODE={svc.node} and IRIS_BROKER_URL set to this broker, or put the node in iris.yaml",
+            409,
+        )
     token = os.environ.get(broker.config.agent_token_env, "")
     if not token:
         raise ActionError(
@@ -235,10 +246,18 @@ def _plan(
     return "unload", svc.unload_path, None
 
 
+async def _refresh(broker: Broker, node: str) -> NodeState:
+    try:
+        return await broker.refresh(node)
+    except LookupError as exc:  # state.UnknownNode: forgotten while this action ran
+        raise ActionError(str(exc), 404) from None
+
+
 def _freed(before: NodeState, now: NodeState, resident: Resident) -> bool:
     """NVML confirms it: the GPU's free memory rose by at least half of what the resident held. A service's own word
-    (Ollama dropping the model from /api/ps, a model_state of unloaded) is not enough: its runner may still hold it."""
-    if not (now.reachable and before.gpu and now.gpu):
+    (Ollama dropping the model from /api/ps, a model_state of unloaded) is not enough: its runner may still hold it.
+    No footprint to measure against (0 MB) confirms nothing: half of nothing is met by free memory merely holding."""
+    if not (now.reachable and before.gpu and now.gpu) or resident.vram_mb <= 0:
         return False
     return now.gpu.free_mb - before.gpu.free_mb >= resident.vram_mb / 2
 
@@ -256,7 +275,7 @@ async def evict_resident(
     known = find_resident(broker, resident_id)
     if known is None:
         raise ActionError(f"no resident {resident_id!r}", 404)
-    baseline = await broker.refresh(known.node)  # a fresh NVML figure to confirm against, and a fresh busy flag
+    baseline = await _refresh(broker, known.node)  # a fresh NVML figure to confirm against, and a fresh busy flag
     resident = next((r for r in baseline.residents if r.id == resident_id), None)
     if resident is None:
         raise ActionError(f"{resident_id} is no longer resident", 404)
@@ -276,9 +295,12 @@ async def evict_resident(
         await container_action(broker, svc, "stop")
     else:
         try:
-            resp = await broker.client.post(
-                f"{svc.base_url}{route}", json=body, headers=svc.headers(), timeout=httpx.Timeout(120.0)
-            )
+            if resident.source == ResidentSource.OLLAMA:  # keep_alive 0, through /api/embed for an embedding model
+                route, resp = await _ollama_keep_alive(broker.client, svc, body or {}, 120.0)
+            else:
+                resp = await broker.client.post(
+                    f"{svc.base_url}{route}", json=body, headers=svc.headers(), timeout=httpx.Timeout(120.0)
+                )
         except httpx.HTTPError as exc:
             raise ActionError(f"{svc.id} {route} failed: {exc}") from exc
         if resp.status_code == 409:
@@ -309,7 +331,7 @@ async def evict_resident(
     poll_s = EVICT_POLL_S if poll_s is None else poll_s
     started = time.monotonic()
     while True:
-        state = await broker.refresh(resident.node)
+        state = await _refresh(broker, resident.node)
         now = next((r for r in state.residents if r.id == resident.id), None)
         if _freed(baseline, state, resident) or time.monotonic() - started >= confirm_s:
             break
@@ -328,7 +350,8 @@ async def evict_resident(
     loaded = now is not None and (now.vram_mb > result.before_mb + RESIDUAL_SLACK_MB or on_gpu(now))
     if not loaded and (result.confirmed or now is None or resident.source != ResidentSource.OLLAMA):
         broker.residuals[resident.id] = result.after_mb
-    broker.residency.annotate(broker.nodes[resident.node])  # the policy view now knows it is evicted
+    if (node_state := broker.nodes.get(resident.node)) is not None:
+        broker.residency.annotate(node_state)  # the policy view now knows it is evicted
     if result.confirmed:
         result.residual_mb = result.after_mb
         if result.residual_mb:
@@ -337,6 +360,25 @@ async def evict_resident(
         result.detail = f"memory not seen back after {confirm_s:g}s ({result.after_mb} of {result.before_mb} MB held)"
     log.info("resident_evicted", **result.model_dump())
     return result
+
+
+async def _ollama_keep_alive(
+    client: httpx.AsyncClient, svc: ServiceConfig, body: dict, timeout_s: float
+) -> tuple[str, httpx.Response]:
+    """POST a promptless *body* (model, keep_alive) to *svc*'s Ollama: (route, response).
+
+    ``/api/generate`` serves completion models. Ollama checks a model's capabilities before it schedules the runner, so
+    an embedding-only model (nomic-embed-text) answers 400 "does not support generate" there and its keep_alive never
+    changes; that model gets the same call through ``/api/embed`` with an empty input, which loads or keeps it and
+    embeds nothing."""
+    timeout = httpx.Timeout(timeout_s)
+    resp = await client.post(f"{svc.base_url}/api/generate", json=body, headers=svc.headers(), timeout=timeout)
+    if resp.status_code == 400 and "does not support generate" in resp.text:
+        embed = {**body, "input": ""}
+        return "/api/embed", await client.post(
+            f"{svc.base_url}/api/embed", json=embed, headers=svc.headers(), timeout=timeout
+        )
+    return "/api/generate", resp
 
 
 async def set_keep_alive(broker: Broker, resident: Resident, keep_alive: str | int, *, timeout_s: float = 60.0) -> None:
@@ -354,12 +396,7 @@ async def set_keep_alive(broker: Broker, resident: Resident, keep_alive: str | i
     if ctx := resident.detail.get("context_length"):
         body["options"] = {"num_ctx": ctx}
     try:
-        resp = await broker.client.post(
-            f"{svc.base_url}/api/generate",
-            json=body,
-            headers=svc.headers(),
-            timeout=httpx.Timeout(timeout_s),
-        )
+        _, resp = await _ollama_keep_alive(broker.client, svc, body, timeout_s)
     except httpx.HTTPError as exc:
         raise ActionError(f"{svc.id} keep_alive for {resident.model} failed: {exc}") from exc
     if resp.status_code >= 400:

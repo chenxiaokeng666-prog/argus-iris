@@ -42,10 +42,12 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import structlog
+from argus_cortex import utc_now
 
 from argus_iris.broker.config import ServiceConfig
 from argus_iris.broker.policy import Policy, ResidentRule
-from argus_iris.models import NodeState, Resident, ResidentPolicy, ResidentSource, utcnow
+from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, on_gpu
+from argus_iris.models import NodeState, Resident, ResidentPolicy, ResidentSource
 
 if TYPE_CHECKING:
     from argus_iris.broker.state import Broker
@@ -54,7 +56,6 @@ log = structlog.get_logger("argus_iris.residency")
 
 REFRESH_MARGIN_S = 120.0  # extend an Ollama keep_alive when it has less than this left
 PIN_HORIZON = timedelta(days=30)  # an Ollama expiry further off than this is a keep_alive of -1
-RESIDUAL_SLACK_MB = 64  # a resident within this of what its last eviction left is still evicted
 COOLDOWN_S = 60.0  # after acting on a resident, leave it this long (a failed evict is not retried every step)
 _FREED = frozenset({"unloaded", "cpu"})
 RESTORE_AFTER_POLLS = 2  # a pinned resident gone this many polls in a row is restored
@@ -74,13 +75,8 @@ class PinMemory:
     note: str | None = None  # why it is not being restored yet
 
 
-def on_gpu(r: Resident) -> bool:
-    """The service says its model holds VRAM now (cortex's ``ResidentHealth.on_gpu``). False when it says nothing."""
-    return r.detail.get("model_state") == "gpu"
-
-
 class Residency:
-    def __init__(self, broker: Broker, policy: Policy, *, clock=utcnow) -> None:
+    def __init__(self, broker: Broker, policy: Policy, *, clock=utc_now) -> None:
         self.broker = broker
         self.policy = policy
         self._clock = clock

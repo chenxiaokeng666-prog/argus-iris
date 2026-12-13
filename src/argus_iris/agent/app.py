@@ -1,4 +1,10 @@
-"""iris-agent's FastAPI app: a polled snapshot, Prometheus metrics, and allow-listed container actions."""
+"""iris-agent's FastAPI app: a polled snapshot, Prometheus metrics, and allow-listed container actions.
+
+Serves :9110: ``/snapshot``, ``/metrics``, ``/health`` and ``POST /containers/{name}/{start|stop|restart}``, gated by
+``IRIS_AGENT_TOKEN`` and the agent's own ``IRIS_AGENT_CONTAINERS`` allowlist. ``IRIS_AGENT_MANAGE_LABEL`` opts this
+host in to also allowing containers labelled ``argus.iris.manage=true``. The snapshot's ``inventory`` lists every
+container (ports, ``argus.*`` labels, ``managed``). With ``IRIS_BROKER_URL`` set the agent announces its node.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +20,7 @@ from pathlib import Path
 
 import httpx
 import structlog
+from argus_cortex import utc_now
 from argus_cortex.service import DependencyCheck, install_health
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
@@ -33,7 +40,6 @@ from argus_iris.models import (
     ContainerMemory,
     GpuProcess,
     NodeSnapshot,
-    utcnow,
 )
 
 log = structlog.get_logger("argus_iris.agent")
@@ -97,6 +103,10 @@ def _label_setting(raw: str) -> str | None:
     return MANAGE_LABEL if raw.lower() in ("1", "true", "yes", "on") else raw
 
 
+class ContainerNotAllowed(PermissionError):
+    """The container is neither allow-listed nor labelled for management on this agent."""
+
+
 class Agent:
     """Owns the sampler, tracker and container lookups; :meth:`poll_once` produces a :class:`NodeSnapshot`."""
 
@@ -139,15 +149,15 @@ class Agent:
     def _cgroup_of(self, pid: int) -> tuple[str | None, str | None]:
         if pid not in self._pid_cgroup:
             text = procfs.read_cgroup(self.settings.proc_root, pid)
-            self._pid_cgroup[pid] = (
-                (procfs.container_id_from_cgroup(text), procfs.cgroup_v2_path(text)) if text else (None, None)
-            )
+            if not text:
+                return None, None  # not cached: a read that raced the process's start is retried next poll
+            self._pid_cgroup[pid] = (procfs.container_id_from_cgroup(text), procfs.cgroup_v2_path(text))
         return self._pid_cgroup[pid]
 
     async def poll_once(self) -> NodeSnapshot:
         self._poll_docker_error = None
         sample = await asyncio.to_thread(self._sample)
-        now, wall = self._clock(), utcnow()
+        now, wall = self._clock(), utc_now()
         if sample.error:
             # Keep the trackers as they were: an NVML hiccup should not reset every process's idle time.
             tracked = []
@@ -155,9 +165,9 @@ class Agent:
         else:
             tracked = self.tracker.update(sample, now=now, wall=wall)
 
-        live_pids = {t.pid for t in tracked}
-        for gone in set(self._pid_cgroup) - live_pids:
-            del self._pid_cgroup[gone]
+        if not sample.error:  # nor the caches: with no processes to go by, every lookup would be redone next poll
+            for gone in set(self._pid_cgroup) - {t.pid for t in tracked}:
+                del self._pid_cgroup[gone]
 
         processes: list[GpuProcess] = []
         cgroups: dict[str, str] = {}  # container name -> cgroup path, for anon memory
@@ -179,9 +189,9 @@ class Agent:
                     idle_s=round(t.idle_s(now), 1),
                 )
             )
-        live_cids = {p.container_id for p in processes if p.container_id}
-        for stale in set(self._containers) - live_cids:
-            del self._containers[stale]
+        if not sample.error:
+            for stale in set(self._containers) - {p.container_id for p in processes if p.container_id}:
+                del self._containers[stale]
 
         # Allow-listed containers matter even with nothing on the GPU (ComfyUI holding offloaded weights in RAM).
         for name in sorted(self.settings.containers - set(cgroups)):
@@ -220,6 +230,7 @@ class Agent:
             host=procfs.read_host_memory(self.settings.proc_root / "meminfo"),
             containers=containers,
             nvml_error=sample.error,
+            docker_error=self._poll_docker_error,
             inventory=inventory,
         )
         self.last_poll_monotonic = now
@@ -255,6 +266,9 @@ class Agent:
         return True
 
     async def act(self, name: str, action: ContainerAction) -> ActionResult:
+        """Run *action* on *name*, which must pass :meth:`allowed` here, next to the Docker call, whoever the caller."""
+        if not await self.allowed(name):
+            raise ContainerNotAllowed(f"container {name!r} is not on this agent's allowlist")
         try:
             outcome = await self.docker.act(name, action)
         except DockerError as exc:
@@ -406,9 +420,10 @@ def create_app(settings: AgentSettings | None = None, *, agent: Agent | None = N
         scheme, _, presented = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not hmac.compare_digest(presented.encode(), settings.token.encode()):
             raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
-        if not await agent.allowed(name):
-            raise HTTPException(403, f"container {name!r} is not on this agent's allowlist")
-        result = await agent.act(name, action)
+        try:
+            result = await agent.act(name, action)
+        except ContainerNotAllowed as exc:
+            raise HTTPException(403, str(exc)) from exc
         if not result.ok:
             raise HTTPException(502, result.detail or "docker action failed")
         return result

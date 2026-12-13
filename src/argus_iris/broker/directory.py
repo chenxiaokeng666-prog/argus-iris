@@ -20,7 +20,8 @@ whose compose file labels it ``argus.peer: <name>`` (argus-cortex#210, #212) is 
   changed in place. A container whose labels cortex's model refuses (a peer name outside ``PEER_NAME_PATTERN``, a
   health path with a space) is left out and logged once: one bad label never takes the directory down.
 
-Read-only: nothing here starts, stops or changes a service.
+Read-only: nothing here starts, stops or changes a service. Routes: ``/directory``, ``/directory/sd`` (Prometheus
+http_sd) and ``/directory/{peer}``, which needs the caller token because it decides where work goes.
 """
 
 from __future__ import annotations
@@ -36,12 +37,13 @@ from urllib.parse import urlsplit
 
 import httpx
 import structlog
+from argus_cortex import utc_now
 from argus_cortex.service import DependencyCheck, DirectoryEntry, EntryHealth, PeerLookup, ServiceHealth
 from pydantic import ValidationError
 
 from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.registry import container_port, host_of
-from argus_iris.models import ContainerEntry, utcnow
+from argus_iris.models import ContainerEntry
 
 log = structlog.get_logger("argus_iris.directory")
 
@@ -106,7 +108,7 @@ def read_health(
     A body that validates as cortex's ``ServiceHealth`` is read through that model (``contract``). Anything else is
     read field by field, best-effort, and is up or down by its HTTP status. Either way only the directory's own
     fields are kept, bounded in number and length, never the body."""
-    now = now or utcnow()
+    now = now or utc_now()
     if status_code is None:
         return EntryHealth(checked_at=now, status="down", error=error[:200] if error else None)
     data = body if isinstance(body, dict) else {}
@@ -133,7 +135,9 @@ def read_health(
             "checks": _tolerant_checks(data.get("checks")),
         }
     if status_code == 503:
-        status = said or "starting"
+        # cortex's contract answers 503 for "starting" only (ok and degraded are 200), so a 503 whose body claims "ok"
+        # is refusing requests whatever it says: the HTTP status wins, and it is never read as up.
+        status = "starting"
     elif 200 <= status_code < 300:
         status = said or "ok"
     else:
@@ -153,7 +157,7 @@ class Directory:
         self,
         config: BrokerConfig,
         client: httpx.AsyncClient,
-        clock: Callable[[], datetime] = utcnow,
+        clock: Callable[[], datetime] = utc_now,
         self_id: str | None = None,
     ) -> None:
         self.config = config
@@ -226,10 +230,14 @@ class Directory:
                     probe_base[self._key(entry)] = f"http://127.0.0.1:{private}"
         self._refused = refused
         self._probe_base = probe_base
-        entries = [self._with_health(e) for e in entries]
-        keys = {self._key(e) for e in entries}
+        # Health belongs to an address: an entry re-addressed under the same key (a recreated container with another
+        # port or health path) starts unread, so the next probe reads it rather than ranking it by the old address.
+        before = {self._key(e): (e.url, e.health_path) for e in self.entries}
+        keys = {
+            self._key(e) for e in entries if before.get(self._key(e), (e.url, e.health_path)) == (e.url, e.health_path)
+        }
         self._health = {k: h for k, h in self._health.items() if k in keys}
-        self.entries = entries
+        self.entries = [self._with_health(e) for e in entries]
 
     def _is_self(self, c: ContainerEntry) -> bool:
         sid = self._self_id
