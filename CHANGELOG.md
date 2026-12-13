@@ -15,6 +15,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- ADR-0012 (an announced node keeps its agent URL until an operator forgets it) is accepted (#131).
+- `/registry` shows a node's last refused announcement (`refused`: the URL it came from, when, and how many), so a
+  host whose address changed is seen as the cause of its lapse without reading the logs (#131).
+
 - **Breaking for hand-run brokers.** The broker's tokens no longer reach it through its container environment or the
   suite file (ADR-0011, audit packs `pack-argus-iris-197a605726`, `pack-argus-iris-615931fc82`).
   `deploy/broker.compose.yaml` passes no `ARGUS_GPU_BROKER_TOKEN`, `IRIS_AGENT_TOKEN`, `ARGUS_ADMIN_TOKEN` or

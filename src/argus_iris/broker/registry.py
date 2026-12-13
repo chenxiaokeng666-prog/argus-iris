@@ -69,7 +69,7 @@ class RegistrationError(ValueError):
 
 
 class NodeConflict(RegistrationError):
-    """An announcement that would move a node whose agent is still renewing to another agent URL."""
+    """An announcement of a known node at another agent URL, lapsed or not (ADR-0012): only a forget frees the name."""
 
 
 @dataclass
@@ -114,6 +114,15 @@ class AnnouncedNode:
 
 
 @dataclass
+class RefusedAnnouncement:
+    """The last announcement of a held node at another URL: what an operator needs to see why it stays lapsed."""
+
+    agent_url: str
+    at: datetime
+    count: int = 1
+
+
+@dataclass
 class Placement:
     """Where one manifest resident landed on one node, or why it did not."""
 
@@ -132,6 +141,8 @@ class Registry:
     clock: Callable[[], datetime] = utc_now
     tenants: dict[str, Registration] = field(default_factory=dict)
     announced: dict[str, AnnouncedNode] = field(default_factory=dict)
+    # node -> its last refused announcement, until the node is forgotten. Only held names get one, so it stays small.
+    refused: dict[str, RefusedAnnouncement] = field(default_factory=dict)
     inventory: dict[str, list[ContainerEntry]] = field(default_factory=dict)  # node -> last inventory it reported
     services: list[RegisteredService] = field(default_factory=list)
     placements: list[Placement] = field(default_factory=list)
@@ -238,6 +249,8 @@ class Registry:
             # A lapse does not free the name either: an agent that restarts or is cut off for a while lapses too,
             # and any host with the agent token could take its node. Only an operator's forget does (ADR-0012).
             log.warning("node_announce_refused", node=name, agent_url=agent_url, held_by=was.agent_url)
+            last = self.refused.get(name)
+            self.refused[name] = RefusedAnnouncement(agent_url, now, last.count + 1 if last else 1)
             raise NodeConflict(
                 f"node {name!r} is announced at {was.agent_url}: "
                 f"DELETE /nodes/{name} (caller token) before announcing it elsewhere"
@@ -255,6 +268,7 @@ class Registry:
             return False
         self.config.nodes.pop(name, None)
         self.inventory.pop(name, None)
+        self.refused.pop(name, None)
         log.info("node_forgotten", node=name)
         self.save()
         return True
@@ -451,6 +465,10 @@ class Registry:
             out.append(row)
         return out
 
+    def _describe_refused(self, name: str) -> dict[str, Any] | None:
+        r = self.refused.get(name)
+        return {"agent_url": r.agent_url, "at": r.at, "count": r.count} if r else None
+
     def describe_nodes(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for name, cfg in self.config.nodes.items():
@@ -465,6 +483,7 @@ class Registry:
                     "seen_at": a.seen_at if a else None,
                     "lapsed": self.node_lapsed(name),
                     "containers": len(self.inventory[name]) if name in self.inventory else None,
+                    "refused": self._describe_refused(name),
                 }
             )
         return out
