@@ -10,6 +10,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
   `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
   leads with it, says who iris is for and which platforms it runs on, and links `dev` instead of `main` (#115).
+- `docs/compatibility.md`: platforms, several GPUs on one host (one agent, a node per `gpu` index), Docker, Podman and
+  processes outside containers, vLLM / llama.cpp / LM Studio through `adapter: external`, and taking a lease over plain
+  HTTP without the argus-cortex client (#119). `docs/operating.md` gains a Troubleshooting section: unreachable agents,
+  `nvml_error`, `docker_error`, services down, unattributed VRAM, closed write routes, an ignored `broker.env`, a
+  root-owned `iris-state` volume and refused announcements (#120).
+
 - Dashboard first run and modes (#116, #117).
   - A broker with no nodes says so and links to **Connect → Add a GPU host**, instead of waiting for a first poll
     that never comes.
