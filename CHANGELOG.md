@@ -14,9 +14,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).
   These routes need the new operator token, `IRIS_OPERATOR_TOKEN`, which callers never hold; a standalone broker
   generates it (`argus-iris token --operator`). `/health` gains `operator_token`.
-- A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
-  set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
-  gains `caller_token` (whether one is set, never the value).
+- `docs/compatibility.md`: platforms, several GPUs on one host (one agent, a node per `gpu` index), Docker, Podman and
+  processes outside containers, vLLM / llama.cpp / LM Studio through `adapter: external`, and taking a lease over plain
+  HTTP without the argus-cortex client (#119). `docs/operating.md` gains a Troubleshooting section: unreachable agents,
+  `nvml_error`, `docker_error`, services down, unattributed VRAM, closed write routes, an ignored `broker.env`, a
+  root-owned `iris-state` volume and refused announcements (#120).
+
 - Dashboard first run and modes (#116, #117).
   - A broker with no nodes says so and links to **Connect → Add a GPU host**, instead of waiting for a first poll
     that never comes.
@@ -27,9 +30,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   - **Suite** is marked optional, and **Connect** leads with adding ComfyUI, Ollama or another service in `iris.yaml`.
   - The agent's snapshot carries `docker_error`, and `/nodes` carries `nvml_error` and `docker_error` beside `error`.
   - The token handling moved to `ui/token.js` (`getToken`, `askToken`, `authedFetch`, `onTokenChange`,
-    `setBrokerToken`) for every view that writes. With `/health`'s `caller_token` (#136) false, the dashboard says it
-    is read-only and hides warm, evict and forget.
-
+    `setBrokerToken`) for every view that writes, with a caller and an operator kind, each in its own session
+    storage. With `/health`'s `caller_token` (#136) false, the dashboard says it is read-only and hides warm, evict and
+    forget.
+- A standalone broker can generate its own caller token (ADR-0014). With `IRIS_GENERATE_CALLER_TOKEN=1` and no token
+  set, it writes one to `<state_dir>/caller-token` (mode 600) on first start; `argus-iris token` prints it. `/health`
+  gains `caller_token` (whether one is set, never the value).
 - `docs/adr/`: architecture decision records (cortex ADR-0001's MADR format), with an index, cortex's template and ten
   records backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs, accepted (#83).
 - Property-based tests (Hypothesis, #110) for the eviction plan, the fit arithmetic, the queue's order, the policy
@@ -75,6 +81,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   the node's services and their tenants' admin tokens. A host whose address really changed needs that `DELETE` first.
 - CI runs argus-ci's suite rules (`suite-rules.yml` at v1.1.0). The 7 violations already on `dev` are in
   `.suite-rules-baseline.json`, which may only shrink.
+- CI calls argus-ci at its `v1.2.0` release (python-ci and suite-rules). The baseline records the catalogue's two new
+  rules (`cortex-fs-copy`, `data-path-join`); neither has a hit here.
 - The image pins `python:3.11-slim` and uv (0.13.9) by digest (`PYTHON_IMAGE`, `UV_IMAGE` build args), and the
   workflows pin every third-party action to a commit SHA. CI's `dh-shared` job runs the vendored checker only if its
   sha256 matches `DH_SHARED_CHECKER_SHA256` in `ci.yml`; nothing fetched at run time is executed.
