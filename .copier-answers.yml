@@ -4,8 +4,8 @@ _commit: 939debb
 _src_path: https://github.com/smk762/argus-pkg-template.git
 author: smk762
 cli_name: argus-iris
-description: 'VRAM-aware GPU lease broker for the Argus suite: priorities, schedules,
-    keepalive and idle-kill across GPU nodes'
+description: 'VRAM-aware GPU lease broker for homelabs and small GPU fleets: priorities,
+    schedules, keepalive and idle-kill across NVIDIA cards, standalone or in the Argus suite'
 dockerfile: Dockerfile
 github_owner: smk762
 has_cli: true

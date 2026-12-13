@@ -6,6 +6,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- `deploy/standalone/`: one machine, one GPU, ComfyUI and Ollama, from the published image with nothing to clone or
+  build (#118). Broker and agent share the host's network and listen on 127.0.0.1; the GPU is requested with
+  `deploy.resources` rather than `runtime: nvidia`, so it also works where the runtime is not registered. The README
+  leads with it, says who iris is for and which platforms it runs on, and links `dev` instead of `main` (#115).
 - Operators can add, change and remove services and nodes over the API (`/operator/…`, ADR-0015), kept in the state
   directory beside registrations; the config file still wins. `POST /operator/probe` says whether the broker reaches an
   address and, for the step that fails, what to try (firewall rules per OS, loopback binds, container networking).
@@ -45,10 +49,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- The package description and `argus-iris --help` no longer say iris is only for the Argus suite (#118).
 - ADR-0012 (an announced node keeps its agent URL until an operator forgets it) is accepted (#131).
 - `/registry` shows a node's last refused announcement (`refused`: the URL it came from, when, and how many), so a
   host whose address changed is seen as the cause of its lapse without reading the logs (#131).
-
 - **Breaking for hand-run brokers.** The broker's tokens no longer reach it through its container environment or the
   suite file (ADR-0011, audit packs `pack-argus-iris-197a605726`, `pack-argus-iris-615931fc82`).
   `deploy/broker.compose.yaml` passes no `ARGUS_GPU_BROKER_TOKEN`, `IRIS_AGENT_TOKEN`, `ARGUS_ADMIN_TOKEN` or

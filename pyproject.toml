@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "argus-iris"
 dynamic = ["version"]
-description = "VRAM-aware GPU lease broker for the Argus suite: priorities, schedules, keepalive and idle-kill across GPU nodes"
+description = "VRAM-aware GPU lease broker for homelabs and small GPU fleets: priorities, schedules, keepalive and idle-kill across NVIDIA cards, standalone or in the Argus suite"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
