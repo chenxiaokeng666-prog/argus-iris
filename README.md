@@ -101,8 +101,9 @@ On Docker Desktop, turn on host networking (Settings → Resources → Network) 
 
 ## More GPUs and more hosts
 
-Every GPU gets its own agent, and one broker watches them all. A machine with two cards runs two agents
-(`IRIS_AGENT_GPU=0` and `IRIS_AGENT_GPU=1`, each with its own node name and port). For another host, the
+One broker watches every GPU, and each GPU is a node. A machine with two cards still runs one agent: list two nodes
+in `iris.yaml` with the same `agent_url` and `gpu: 0` and `gpu: 1` (the NVML index, as `nvidia-smi -L` numbers them).
+For another host, the
 repository's [compose.yaml](https://github.com/smk762/argus-iris/blob/dev/compose.yaml) runs the broker and that host's agent with addresses on your LAN:
 
 ```bash
