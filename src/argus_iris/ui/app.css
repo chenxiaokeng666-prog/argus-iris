@@ -137,7 +137,7 @@ a.sum:hover { border-color: var(--dh-highlight); }
   background: var(--dh-surface); border: 1px solid var(--dh-border); border-radius: var(--radius);
   padding: 1rem 1.1rem; box-shadow: var(--dh-shadow-1); min-width: 0;
 }
-.node { scroll-margin-block-start: 5rem; }
+.node, .card { scroll-margin-block-start: 5rem; }
 .node[data-reachable="false"] { border-color: var(--dh-danger); }
 .node-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: .4rem .75rem; margin-block-end: .75rem; }
 .node-name { font-size: var(--dh-text-xl); }
@@ -146,6 +146,21 @@ a.sum:hover { border-color: var(--dh-highlight); }
   margin: 0 0 .75rem; padding: .5rem .75rem; border-radius: 6px;
   background: var(--dh-danger-tint); color: var(--dh-danger-ink); font-size: var(--dh-text-xs); overflow-wrap: anywhere;
 }
+.node-error p { margin: 0; }
+.node-error p + p { margin-block-start: .5rem; }
+.node-error a { color: inherit; }
+.node-error .raw { display: block; margin-block-start: .2rem; opacity: .8; background: none; padding: 0; }
+.empty.first-run { max-inline-size: 70ch; color: var(--dh-text); line-height: 1.6; }
+.empty.first-run .btn { display: inline-flex; margin-block-start: .75rem; text-decoration: none; }
+
+/* A broker without a caller token refuses every write: no buttons that can only fail (the notice says why). */
+body[data-writes="off"] td.actions .btn,
+body[data-report-only] .btn[data-act] { display: none; }
+.notice {
+  margin-block: var(--gap); padding: .6rem .9rem; border-radius: 6px;
+  background: var(--dh-warn-tint); color: var(--dh-warn-ink); font-size: var(--dh-text-xs);
+}
+.notice a { color: inherit; }
 
 /* stat tiles */
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .5rem; margin-block-end: 1rem; }

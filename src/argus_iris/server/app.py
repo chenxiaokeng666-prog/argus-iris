@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 
 import argus_iris
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
+from argus_iris.broker.caller_token import ensure_caller_token
 from argus_iris.broker.config import BrokerConfig, load_config, report_only
 from argus_iris.broker.leases import LeaseConflict, LeaseRecord
 from argus_iris.broker.policy import Policy, load_policy
@@ -193,6 +194,7 @@ def create_app(
     if broker is None:
         broker = Broker(config or load_config(), policy=policy if policy is not None else load_policy())
     config = broker.config
+    ensure_caller_token(config)  # only with IRIS_GENERATE_CALLER_TOKEN=1 and no token set (ADR-0014)
     registry = CollectorRegistry(auto_describe=False)
     registry.register(_BrokerCollector(broker))
 
@@ -224,6 +226,9 @@ def create_app(
         return {
             "mode": "observe-only" if config.admission == "observe" else "admission",
             "report_only": report_only(),
+            # Whether the broker has a caller token, so the dashboard knows if its write buttons can work. Never
+            # the value.
+            "caller_token": bool(os.environ.get(config.caller_token_env, "").strip()),
             "polls": broker.polls,
             "leases": {"active": len(broker.leases.active()), "tenants": len(broker.leases.tenants)},
             "agents": {name: s.reachable for name, s in broker.nodes.items()},
