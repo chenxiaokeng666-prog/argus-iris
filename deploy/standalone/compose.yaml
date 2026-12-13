@@ -58,7 +58,7 @@ services:
       IRIS_AGENT_HOST: ${IRIS_BIND:-127.0.0.1}
       IRIS_AGENT_PORT: ${IRIS_AGENT_PORT:-9110}
       IRIS_AGENT_NODE: gpu0       # must match the node name in iris.yaml
-      IRIS_AGENT_GPU: "0"         # the NVML index of the GPU (nvidia-smi -L); one agent per GPU
+      IRIS_AGENT_GPU: "0"         # only for self-announcing; this agent samples every GPU on the host
       NVIDIA_DRIVER_CAPABILITIES: utility,compute
     deploy:
       resources:
