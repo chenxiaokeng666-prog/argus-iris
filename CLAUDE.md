@@ -51,7 +51,8 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   (Config as Code OCL, written by Octopus).
   `argus-iris check` validates config and policy and lists what needs approval; `IRIS_REPORT_ONLY`
   (`config.report_only`) unenforces every rule, forces observe and refuses manual warm/evict (403), for the staging
-  broker (`deploy/broker.staging.compose.yaml`).
+  broker (`deploy/broker.staging.compose.yaml`). `IRIS_INGRESS` (`config.ingress()`, ADR-0017) is for the Home
+  Assistant add-on only: same-host writes pass the write guard and the dashboard stops asking for tokens.
 - `compose.yaml` includes `deploy/broker.compose.yaml` and `deploy/agent.compose.yaml` with `deploy/.env` (project
   `argus-iris`); `deploy/` holds the example broker config and policy.
 

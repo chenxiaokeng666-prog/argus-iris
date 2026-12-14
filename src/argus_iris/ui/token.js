@@ -36,11 +36,23 @@ const write = (kind, v) => {
   const { key } = kindOf(kind);
   try { v ? sessionStorage.setItem(key, v) : sessionStorage.removeItem(key); } catch { /* storage blocked */ }
 };
-const stateOf = (kind) => ({ kind, token: Boolean(read(kind)), broker: brokerHas[kind] });
+// A proxy in front of the broker adds the tokens (/health `ingress`, the Home Assistant add-on): nothing is asked for
+// up front and requests go out without one. A 401 still means what it says, and a token typed after one is sent.
+let proxied = false;
+const stateOf = (kind) => ({ kind, token: proxied || Boolean(read(kind)), broker: brokerHas[kind], proxied });
 const notify = (kind) => { for (const fn of listeners[kind]) fn(stateOf(kind)); };
 
 /** The token of `kind` this tab holds, or null. */
 export const getToken = (kind = "caller") => read(kind) || null;
+
+/** Whether a write of `kind` can go out without asking: this tab holds the token, or a proxy adds it. */
+export const hasToken = (kind = "caller") => (kindOf(kind), proxied || Boolean(read(kind)));
+
+/** Record /health's `ingress`: a proxy in front adds the tokens. */
+export function setProxied(on) {
+  proxied = Boolean(on);
+  for (const kind of Object.keys(KINDS)) notify(kind);
+}
 
 /** Forget this tab's token of `kind`. */
 export function clearToken(kind = "caller") { write(kind, null); notify(kind); }
@@ -108,14 +120,15 @@ dlg.addEventListener("close", () => {
 
 /**
  * fetch() with the bearer token of `kind`. Asks for it first when this tab has none, and forgets it on a 401 (wrong
- * token). Resolves to the Response, or null when the person cancelled the dialog.
+ * token). Resolves to the Response, or null when the person cancelled the dialog. Behind a proxy that adds the token
+ * it asks for nothing and sends none, unless this tab was given one.
  */
 export async function authedFetch(url, init = {}, { kind = "caller" } = {}) {
-  const token = read(kind) || (await askToken(kind));
-  if (!token) return null;
+  const token = read(kind) || (proxied ? null : await askToken(kind));
+  if (!token && !proxied) return null;
   const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
   const res = await fetch(url, { ...init, headers });
-  if (res.status === 401) clearToken(kind);
+  if (res.status === 401 && token) clearToken(kind);
   return res;
 }

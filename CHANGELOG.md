@@ -6,6 +6,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- `IRIS_INGRESS=1` (#156, ADR-0017), for a broker served through a proxy that adds the bearer tokens itself: the Home
+  Assistant add-on's ingress. A browser write whose origin is the host it was sent to passes the write guard under
+  any host name, and the dashboard asks for no token. Off by default, and it grants nothing: every write route still
+  needs its token.
 - A read surface outside clients can rely on (#155, ADR-0016), for the Home Assistant integration (#153) and anything
   else that reads the broker over HTTP. `/health` carries its version as `wire.read_surface_version` (`1.0`),
   [docs/read-surface.md](docs/read-surface.md) lists the promised routes, fields and `/events` kinds with the rule for
@@ -24,6 +28,7 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- `GET /` redirects to the relative `ui/`, so it stays under a reverse proxy's path prefix (#156).
 - Dashboard: Back to a page the browser had kept (the back/forward cache) showed it as it was left, Manage's entries
   included, even after the tab's operator token was cleared; such a page now loads fresh. The page also closes its
   event stream when left, so kept pages no longer hold the browser's few connections to the broker. Found by the new
