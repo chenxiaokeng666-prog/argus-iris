@@ -1,0 +1,1413 @@
+{
+  "$defs": {
+    "BrokerHealth": {
+      "additionalProperties": true,
+      "description": "``GET /health``: argus-cortex's ``ServiceHealth`` and the broker's own fields. ``wire.read_surface_version`` is this\nsurface's version. Other fields the body carries (``polls``, ``pins_missing``, ...) are not promised.",
+      "properties": {
+        "agents": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Node name to whether its agent answered the last poll.",
+          "title": "Agents",
+          "type": "object"
+        },
+        "build": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The image's build id (a git sha or tag), if known.",
+          "title": "Build"
+        },
+        "caller_token": {
+          "description": "A caller token is set, so the write routes are open to its holder.",
+          "title": "Caller Token",
+          "type": "boolean"
+        },
+        "capabilities": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "additionalProperties": {
+                "type": "boolean"
+              },
+              "type": "object"
+            }
+          ],
+          "default": [],
+          "description": "What it can do now: a list of names (tts, voice-clone), or every capability it knows with whether it is on ({\"identity_check\": false}). Since 1.1; a 1.0 body has the list.",
+          "title": "Capabilities"
+        },
+        "checks": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DependencyCheck"
+          },
+          "title": "Checks",
+          "type": "object"
+        },
+        "leases": {
+          "$ref": "#/$defs/HealthLeases"
+        },
+        "mode": {
+          "description": "observe-only: every lease is granted and only recorded. admission: leases queue, spill and evict.",
+          "enum": [
+            "observe-only",
+            "admission"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "operator_token": {
+          "description": "An operator token is set, so the /operator routes are open.",
+          "title": "Operator Token",
+          "type": "boolean"
+        },
+        "peer": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "pattern": "^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The container's argus.peer label, if it was told it.",
+          "title": "Peer"
+        },
+        "read_only": {
+          "default": false,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "report_only": {
+          "description": "The broker never acts: a warm or an evict is refused with a 403.",
+          "title": "Report Only",
+          "type": "boolean"
+        },
+        "service": {
+          "description": "The package name (argus-lens), the same on every host.",
+          "maxLength": 100,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "title": "Service",
+          "type": "string"
+        },
+        "service_version": {
+          "default": "1.1",
+          "title": "Service Version",
+          "type": "string"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "degraded",
+            "starting"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "version": {
+          "description": "The installed package version.",
+          "maxLength": 100,
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        },
+        "wire": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Wire contracts it speaks and their versions: {\"caption_version\": \"2.3\"}.",
+          "title": "Wire",
+          "type": "object"
+        }
+      },
+      "required": [
+        "service",
+        "version",
+        "status",
+        "started_at",
+        "mode",
+        "report_only",
+        "caller_token",
+        "operator_token",
+        "leases",
+        "agents"
+      ],
+      "title": "BrokerHealth",
+      "type": "object"
+    },
+    "DependencyCheck": {
+      "description": "How one thing a service depends on is doing. Unknown fields are ignored, so a reader accepts a later 1.x.",
+      "properties": {
+        "detail": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Short and human-readable. Never a token; credentials in a URL are removed, and it is cut to 200 characters.",
+          "title": "Detail"
+        },
+        "latency_ms": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Latency Ms"
+        },
+        "ok": {
+          "title": "Ok",
+          "type": "boolean"
+        },
+        "required": {
+          "default": true,
+          "description": "A failed required check makes the service degraded. Others are reported and nothing more.",
+          "title": "Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ok"
+      ],
+      "title": "DependencyCheck",
+      "type": "object"
+    },
+    "GpuInfo": {
+      "properties": {
+        "bf16": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bf16"
+        },
+        "compute_capability": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Compute Capability"
+        },
+        "free_mb": {
+          "title": "Free Mb",
+          "type": "integer"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "total_mb": {
+          "title": "Total Mb",
+          "type": "integer"
+        },
+        "used_mb": {
+          "title": "Used Mb",
+          "type": "integer"
+        },
+        "util_pct": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Util Pct"
+        },
+        "uuid": {
+          "title": "Uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "name",
+        "uuid",
+        "total_mb",
+        "free_mb",
+        "used_mb"
+      ],
+      "title": "GpuInfo",
+      "type": "object"
+    },
+    "HealthLeases": {
+      "properties": {
+        "active": {
+          "description": "Leases queued or granted now.",
+          "title": "Active",
+          "type": "integer"
+        },
+        "tenants": {
+          "description": "Tenants that registered a manifest.",
+          "title": "Tenants",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active",
+        "tenants"
+      ],
+      "title": "HealthLeases",
+      "type": "object"
+    },
+    "HostMemory": {
+      "properties": {
+        "available_mb": {
+          "title": "Available Mb",
+          "type": "integer"
+        },
+        "total_mb": {
+          "title": "Total Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_mb",
+        "available_mb"
+      ],
+      "title": "HostMemory",
+      "type": "object"
+    },
+    "LeaseRecord": {
+      "description": "A lease as the broker keeps it: the request, resolved against the tenant's manifest, plus what happened.",
+      "properties": {
+        "active_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Active At"
+        },
+        "admissible_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Admissible Mb"
+        },
+        "base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Url"
+        },
+        "caller": {
+          "default": "",
+          "title": "Caller",
+          "type": "string"
+        },
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "deadline": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Deadline"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Detail"
+        },
+        "device": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ended At"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "fits": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fits"
+        },
+        "granted_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Granted At"
+        },
+        "heartbeats": {
+          "default": 0,
+          "title": "Heartbeats",
+          "type": "integer"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "last_heartbeat": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Heartbeat"
+        },
+        "last_poll": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Poll"
+        },
+        "lease_id": {
+          "title": "Lease Id",
+          "type": "string"
+        },
+        "model_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Mb"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Node"
+        },
+        "not_before": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Not Before"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "enum": [
+                "ok",
+                "failed",
+                "oom",
+                "cancelled"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
+        },
+        "peak_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "client",
+                "broker"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Source"
+        },
+        "peak_vram_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Vram Mb"
+        },
+        "preemptible": {
+          "title": "Preemptible",
+          "type": "boolean"
+        },
+        "priority": {
+          "enum": [
+            "realtime",
+            "interactive",
+            "batch",
+            "background"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Progress"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Request Id"
+        },
+        "resumed": {
+          "default": false,
+          "title": "Resumed",
+          "type": "boolean"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stage"
+        },
+        "stalled_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stalled At"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "granted",
+            "refused",
+            "expired",
+            "released"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "target": {
+          "title": "Target",
+          "type": "string"
+        },
+        "tenant": {
+          "title": "Tenant",
+          "type": "string"
+        },
+        "ttl_s": {
+          "title": "Ttl S",
+          "type": "number"
+        },
+        "vram_mb": {
+          "title": "Vram Mb",
+          "type": "integer"
+        },
+        "wait_s": {
+          "default": 0.0,
+          "title": "Wait S",
+          "type": "number"
+        },
+        "window": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Window"
+        },
+        "yield_requested": {
+          "default": false,
+          "title": "Yield Requested",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lease_id",
+        "tenant",
+        "kind",
+        "target",
+        "state",
+        "vram_mb",
+        "priority",
+        "preemptible",
+        "ttl_s",
+        "created_at"
+      ],
+      "title": "LeaseRecord",
+      "type": "object"
+    },
+    "NodeLedger": {
+      "description": "Observe-only accounting: where the card's memory is, by what iris can see.",
+      "properties": {
+        "admissible_mb": {
+          "title": "Admissible Mb",
+          "type": "integer"
+        },
+        "free_mb": {
+          "title": "Free Mb",
+          "type": "integer"
+        },
+        "headroom_mb": {
+          "title": "Headroom Mb",
+          "type": "integer"
+        },
+        "held_mb": {
+          "default": 0,
+          "title": "Held Mb",
+          "type": "integer"
+        },
+        "pinned_mb": {
+          "default": 0,
+          "title": "Pinned Mb",
+          "type": "integer"
+        },
+        "reserve_mb": {
+          "title": "Reserve Mb",
+          "type": "integer"
+        },
+        "resident_mb": {
+          "title": "Resident Mb",
+          "type": "integer"
+        },
+        "room_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Mb"
+        },
+        "total_mb": {
+          "title": "Total Mb",
+          "type": "integer"
+        },
+        "unattributed_mb": {
+          "title": "Unattributed Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total_mb",
+        "free_mb",
+        "reserve_mb",
+        "headroom_mb",
+        "resident_mb",
+        "unattributed_mb",
+        "admissible_mb"
+      ],
+      "title": "NodeLedger",
+      "type": "object"
+    },
+    "NodeState": {
+      "properties": {
+        "agent_url": {
+          "title": "Agent Url",
+          "type": "string"
+        },
+        "docker_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Docker Error"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostMemory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "last_seen": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Last Seen"
+        },
+        "ledger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeLedger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "nvml_error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Nvml Error"
+        },
+        "reachable": {
+          "title": "Reachable",
+          "type": "boolean"
+        },
+        "residents": {
+          "items": {
+            "$ref": "#/$defs/Resident"
+          },
+          "title": "Residents",
+          "type": "array"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/ServiceState"
+          },
+          "title": "Services",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "agent_url",
+        "reachable"
+      ],
+      "title": "NodeState",
+      "type": "object"
+    },
+    "ReadEvents": {
+      "description": "``GET /events`` (Server-Sent Events): each field is an event name, and its type the event's JSON ``data``.\n\nOn connect the stream sends a ``node`` for every node and a ``lease`` for every active lease, then one ``ready``:\na node or lease the client held that was not sent before it is gone. After that, one event per change. A\n``lease`` whose ``state`` is refused, expired or released is that lease's last. Nothing says a node was removed\nwhile connected: read ``GET /nodes`` for that. A comment line every 15 s keeps the connection open.",
+      "properties": {
+        "lease": {
+          "$ref": "#/$defs/LeaseRecord"
+        },
+        "node": {
+          "$ref": "#/$defs/NodeState"
+        },
+        "ready": {
+          "$ref": "#/$defs/StreamReady"
+        }
+      },
+      "required": [
+        "node",
+        "lease",
+        "ready"
+      ],
+      "title": "ReadEvents",
+      "type": "object"
+    },
+    "ReadSurface": {
+      "description": "The surface itself, not a payload: each field but ``read_surface_version`` and ``events`` is a ``GET`` route of that\nname, and its type what the route returns. ``/nodes/{name}`` returns one ``NodeState``.",
+      "properties": {
+        "events": {
+          "$ref": "#/$defs/ReadEvents"
+        },
+        "health": {
+          "$ref": "#/$defs/BrokerHealth"
+        },
+        "leases": {
+          "description": "Queued or granted now; ?all=true adds the recently ended.",
+          "items": {
+            "$ref": "#/$defs/LeaseRecord"
+          },
+          "title": "Leases",
+          "type": "array"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeState"
+          },
+          "title": "Nodes",
+          "type": "array"
+        },
+        "queue": {
+          "description": "The queued leases, oldest first.",
+          "items": {
+            "$ref": "#/$defs/LeaseRecord"
+          },
+          "title": "Queue",
+          "type": "array"
+        },
+        "read_surface_version": {
+          "default": "1.0",
+          "title": "Read Surface Version",
+          "type": "string"
+        },
+        "residents": {
+          "items": {
+            "$ref": "#/$defs/Resident"
+          },
+          "title": "Residents",
+          "type": "array"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/$defs/ServiceEntry"
+          },
+          "title": "Services",
+          "type": "array"
+        }
+      },
+      "required": [
+        "health",
+        "nodes",
+        "residents",
+        "services",
+        "leases",
+        "queue",
+        "events"
+      ],
+      "title": "ReadSurface",
+      "type": "object"
+    },
+    "Resident": {
+      "description": "A model or process holding VRAM on a node, as iris sees it.",
+      "properties": {
+        "busy": {
+          "default": false,
+          "title": "Busy",
+          "type": "boolean"
+        },
+        "detail": {
+          "additionalProperties": true,
+          "title": "Detail",
+          "type": "object"
+        },
+        "expires_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "host_ram_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host Ram Mb"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "idle_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idle S"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "peak_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Peak Mb"
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResidentPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "service": {
+          "title": "Service",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ResidentSource"
+        },
+        "tenant": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tenant"
+        },
+        "vram_mb": {
+          "title": "Vram Mb",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "node",
+        "service",
+        "source",
+        "vram_mb"
+      ],
+      "title": "Resident",
+      "type": "object"
+    },
+    "ResidentPolicy": {
+      "description": "What the operator's policy says about a resident now (rollout step 4), for the API and the dashboard.",
+      "properties": {
+        "due_in_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Due In S"
+        },
+        "enforce": {
+          "title": "Enforce",
+          "type": "boolean"
+        },
+        "idle_kill_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idle Kill S"
+        },
+        "idle_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idle S"
+        },
+        "next": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        },
+        "pinned": {
+          "title": "Pinned",
+          "type": "boolean"
+        },
+        "rule": {
+          "title": "Rule",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rule",
+        "enforce",
+        "pinned"
+      ],
+      "title": "ResidentPolicy",
+      "type": "object"
+    },
+    "ResidentSource": {
+      "enum": [
+        "comfyui",
+        "ollama",
+        "argus-http",
+        "external",
+        "process"
+      ],
+      "title": "ResidentSource",
+      "type": "string"
+    },
+    "ServiceEntry": {
+      "additionalProperties": true,
+      "description": "One row of ``GET /services``: a service iris reads, as configured. Whether it is up now, and what it holds, is\non its node (``NodeState.services``, ``NodeState.residents``). A row carries more of the service's configuration\nthan this; only these fields are promised.",
+      "properties": {
+        "adapter": {
+          "description": "comfyui, ollama, argus-http or external; a later minor may add one.",
+          "title": "Adapter",
+          "type": "string"
+        },
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "container": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Container"
+        },
+        "id": {
+          "description": "What POST /services/{id}/warm takes.",
+          "title": "Id",
+          "type": "string"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "origin": {
+          "description": "The config file, a registered tenant's manifest, or an operator through the dashboard.",
+          "enum": [
+            "config",
+            "tenant",
+            "operator"
+          ],
+          "title": "Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "node",
+        "adapter",
+        "base_url",
+        "origin"
+      ],
+      "title": "ServiceEntry",
+      "type": "object"
+    },
+    "ServiceState": {
+      "properties": {
+        "adapter": {
+          "title": "Adapter",
+          "type": "string"
+        },
+        "available": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Available"
+        },
+        "base_url": {
+          "title": "Base Url",
+          "type": "string"
+        },
+        "crowded_out": {
+          "default": false,
+          "title": "Crowded Out",
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "need_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Need Mb"
+        },
+        "node": {
+          "title": "Node",
+          "type": "string"
+        },
+        "queue_pending": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue Pending"
+        },
+        "queue_running": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue Running"
+        },
+        "room_mb": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Room Mb"
+        },
+        "up": {
+          "title": "Up",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "node",
+        "adapter",
+        "base_url",
+        "up"
+      ],
+      "title": "ServiceState",
+      "type": "object"
+    },
+    "StreamReady": {
+      "description": "The ``ready`` event: the replay on connect is complete, with what cannot change while the broker runs.",
+      "properties": {
+        "mode": {
+          "enum": [
+            "observe-only",
+            "admission"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "read_surface_version": {
+          "default": "1.0",
+          "title": "Read Surface Version",
+          "type": "string"
+        },
+        "report_only": {
+          "title": "Report Only",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "mode",
+        "report_only"
+      ],
+      "title": "StreamReady",
+      "type": "object"
+    }
+  },
+  "title": "Argus iris read surface"
+}

@@ -18,6 +18,7 @@ driver. It also reads `/proc` and `/sys/fs/cgroup` to tell which container a GPU
 | Windows with an NVIDIA driver | Not tested. Under Docker Desktop's WSL 2 backend NVML reports each card's memory, but WSL does not report per-process GPU memory, so a resident is only seen through its adapter (ComfyUI's and Ollama's own APIs). Reports are welcome. |
 | macOS | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
 | Raspberry Pi, other arm64 boards | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
+| Home Assistant OS | No NVIDIA driver, so no agent. Home Assistant reads a broker over HTTP: see [iris in Home Assistant](home-assistant.md). |
 | AMD (ROCm), Intel, Apple GPUs | Not supported: there is no NVML. |
 
 When the agent cannot load NVML it keeps running. `/health` then shows `status: degraded` and an `nvml_error` such as
@@ -80,6 +81,11 @@ To let admission free its memory, add `evict_by: stop`: the agent then stops the
 room, and starts it again once no lease is active there. That needs the container on the agent's
 `IRIS_AGENT_CONTAINERS`, the agent token, and a policy rule matching the resident with `enforce: true`. Use it only
 for a service whose clients can wait for it, or fall back to something else, while it is down.
+
+## Reading the broker from your own client
+
+[read-surface.md](read-surface.md) lists the routes, fields and `/events` kinds a client outside iris may rely on, and
+how they are versioned.
 
 ## Taking a lease without the argus-cortex client
 

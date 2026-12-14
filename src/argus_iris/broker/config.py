@@ -264,6 +264,15 @@ def report_only() -> bool:
     return os.environ.get("IRIS_REPORT_ONLY", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def ingress() -> bool:
+    """``IRIS_INGRESS``: the broker is served through a proxy that authenticates the user and adds the bearer tokens
+    itself (the Home Assistant add-on's ingress, ADR-0017). Two things follow, and neither grants anything: a browser
+    write whose ``Origin`` is the host it was sent to passes the write guard whatever that host is called, and
+    ``/health`` says ``ingress: true`` so the dashboard does not ask for tokens it need not send. Every write route
+    still needs its token."""
+    return os.environ.get("IRIS_INGRESS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def load_config(path: str | os.PathLike[str] | None = None) -> BrokerConfig:
     path = path or os.environ.get("IRIS_CONFIG")
     if not path:

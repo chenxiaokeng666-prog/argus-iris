@@ -3,7 +3,7 @@
 // network). Everything here needs the operator token (token.js, kind "operator"); the caller token cannot edit config.
 // The broker decides; this page only sends what was typed and shows what came back.
 
-import { askToken, authedFetch, getToken, onTokenChange } from "./token.js";
+import { askToken, authedFetch, hasToken, onTokenChange } from "./token.js";
 
 const api = (path) => new URL(`../${path}`, location.href);
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -371,7 +371,7 @@ function show(which) {
 let loading = null;
 async function load() {
   if (view.broker === false) return show("manage-closed");
-  if (!getToken("operator")) return show("manage-locked");
+  if (!hasToken("operator")) return show("manage-locked");
   loading ??= (async () => {
     try {
       const r = await send("operator", "GET");
