@@ -14,3 +14,4 @@ find the variable? Say so and ask the user; don't guess the steps.
 <!-- ai-audit:agent-packs:end -->
 
 Never edit `src/argus_iris/ui/vendor/dh/`; re-copy it from dh-shared, and CI job `dh-shared` runs `sync-shared.mjs --check`.
+Never edit `src/argus_iris/ui/brand/`; re-copy it with `make brand-sync`, and CI job `brand` runs `scripts/sync_brand.py --check`.

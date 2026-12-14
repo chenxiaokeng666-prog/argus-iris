@@ -37,7 +37,7 @@ To try a change on a real GPU, run the broker and agent from your checkout as in
 Read [DESIGN.md](DESIGN.md) before changing admission, eviction or the residency policy. The decisions behind its rules
 are in [docs/adr/](docs/adr/README.md), and the rules a test enforces are in [INVARIANTS.md](INVARIANTS.md). The
 dashboard in `src/argus_iris/ui/` is plain HTML and ES modules with no build step. Don't edit `ui/brand/` or
-`ui/vendor/`: they are copied from elsewhere.
+`ui/vendor/`: they are copied from elsewhere. Refresh brand with `make brand-sync CORTEX=../argus-cortex`.
 
 ## Pull requests
 
