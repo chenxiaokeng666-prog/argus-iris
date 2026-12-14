@@ -1,6 +1,6 @@
 UV ?= uv
 
-.PHONY: help install lint format test ui-properties build clean dh-shared
+.PHONY: help install lint format test ui-properties build clean dh-shared brand brand-sync
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -26,6 +26,13 @@ ui-properties:  ## Bombadil explores the dashboard on a seeded broker (needs nod
 
 dh-shared:  ## Fail if vendor/dh no longer matches .dh-shared.json
 	node src/argus_iris/ui/vendor/dh/sync-shared.mjs --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated
+
+brand:  ## Fail if ui/brand no longer matches .brand.json
+	python3 scripts/sync_brand.py --check .
+
+brand-sync:  ## Copy brand/packages/iris from a cortex checkout (CORTEX=../argus-cortex) and rewrite .brand.json
+	@test -n "$(CORTEX)" || { echo "usage: make brand-sync CORTEX=../argus-cortex" >&2; exit 1; }
+	python3 scripts/sync_brand.py --sync "$(CORTEX)"
 
 build:  ## Build sdist + wheel
 	$(UV) build

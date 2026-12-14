@@ -23,6 +23,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- `ui/brand/` is checked like `vendor/dh/`: CI fails if a file there is added, removed or edited without
+  `make brand-sync`. The copy is argus-cortex `brand/packages/iris`.
 - Octopus Deploy is optional: [docs/operating.md](docs/operating.md#deploying-a-fleet-by-hand) shows the same deploy
   scripts run by hand.
 
