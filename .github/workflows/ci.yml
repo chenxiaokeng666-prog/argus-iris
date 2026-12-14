@@ -65,6 +65,26 @@ jobs:
           echo "$DH_SHARED_CHECKER_SHA256  $checker" | sha256sum --check --strict -
           node "$checker" --check . --against https://dragonhound.dev/brand/v1/manifest.json --allow-outdated
 
+  # src/argus_iris/ui/brand is the dashboard copy of argus-cortex brand/packages/iris.
+  # scripts/sync_brand.py is the same lock as .dh-shared.json (per-file sha256 plus a
+  # set checksum), for this second directory: the vendored sync-shared.mjs stays the
+  # dh checker, pinned inside vendor/dh. Fails if a file was added, removed or edited.
+  # The checker is pinned here so a change to it cannot hide an edit of brand/
+  # without also changing this file. Refresh the copy with make brand-sync.
+  brand:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      BRAND_CHECKER_SHA256: 4c1f482b69db2c414e91dc564d3afd67211897c62d203ff8c8eb52edbfeb69cc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          checker=scripts/sync_brand.py
+          echo "$BRAND_CHECKER_SHA256  $checker" | sha256sum --check --strict -
+          python3 "$checker" --check .
+
   # The image ships for linux/arm64 too (#146). Build it on an arm64 runner and start the standalone broker from
   # deploy/standalone, so a dependency with no arm64 wheel, or a broker that will not start there, fails here and
   # not halfway through a release (PyPI publishes before the image).
