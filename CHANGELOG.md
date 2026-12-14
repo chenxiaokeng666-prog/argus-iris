@@ -6,6 +6,13 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- A read surface outside clients can rely on (#155, ADR-0016), for the Home Assistant integration (#153) and anything
+  else that reads the broker over HTTP. `/health` carries its version as `wire.read_surface_version` (`1.0`),
+  [docs/read-surface.md](docs/read-surface.md) lists the promised routes, fields and `/events` kinds with the rule for
+  what bumps the version, and `read-surface-schema.json` is its schema, checked in CI.
+- `/events` sends a `ready` event after the replay on connect, with the surface version, `mode` and `report_only`.
+- `GET /auth/caller` says whether a presented bearer token is the caller token (204, 401, or 403 while the broker has
+  none) and changes nothing.
 - [docs/home-assistant.md](docs/home-assistant.md) (#154): GPU sensors, warm and unload from automations and the
   dashboard in the sidebar, with Home Assistant's own `rest` and `rest_command`. It says where each piece runs: the
   agent does not run on Home Assistant OS.

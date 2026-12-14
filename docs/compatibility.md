@@ -82,6 +82,11 @@ room, and starts it again once no lease is active there. That needs the containe
 `IRIS_AGENT_CONTAINERS`, the agent token, and a policy rule matching the resident with `enforce: true`. Use it only
 for a service whose clients can wait for it, or fall back to something else, while it is down.
 
+## Reading the broker from your own client
+
+[read-surface.md](read-surface.md) lists the routes, fields and `/events` kinds a client outside iris may rely on, and
+how they are versioned.
+
 ## Taking a lease without the argus-cortex client
 
 The [argus-cortex](https://github.com/smk762/argus-cortex) client (`BrokerCoordinator`) handles leases for Python
