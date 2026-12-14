@@ -42,9 +42,10 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
 - `ui/` — the dashboard at `/ui/`: plain HTML and ES modules, no build step, shipped in the wheel. It is a thin
   client over the broker's routes and never computes what the broker decides. `brand/` (from argus-cortex
   `brand/packages/iris`) and `vendor/dh/` (`dh-tokens.css`, `dh-theme.js` from dh-shared 1.2.8 via argus-sightline)
-  are copies: **never edit them**, re-copy from a newer sync; CI job `dh-shared` runs the vendored
+  are copies: **never edit them**, re-copy from a newer sync. CI job `dh-shared` runs the vendored
   `sync-shared.mjs --check` only if its sha256 matches `DH_SHARED_CHECKER_SHA256` in ci.yml, so a re-sync updates
-  that too. Colours come from `--dh-*` tokens only.
+  that too. CI job `brand` checks `brand/` the same way (`.brand.json`, `make brand`, `make brand-sync CORTEX=…`).
+  Colours come from `--dh-*` tokens only.
 - `cli.py` — `argus-iris` (`serve`, `agent`, `check`, `token`, `version`).
 - `.octopus/` — Octopus Deploy (#65), optional: iris must never need it. `scripts/` and `runbooks/` read plain env
   only, so they run by hand too (the step's inline prelude exports them), `terraform/` (the Octopus space), `project/`
@@ -65,6 +66,8 @@ make lint      # ruff check + format --check (pinned ruff 0.15.16)
 make format    # ruff format + --fix
 make schema     # regenerate read-surface-schema.json after a model change
 make dh-shared # sync-shared.mjs --check: vendor/dh must match .dh-shared.json
+make brand     # sync_brand.py --check: ui/brand must match .brand.json
+make brand-sync CORTEX=../argus-cortex # re-copy brand/packages/iris and rewrite .brand.json
 make ui-properties # Bombadil explores the dashboard on a seeded fake broker (tests/bombadil/), per broker mode
 ```
 
