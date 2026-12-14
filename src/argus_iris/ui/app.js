@@ -3,7 +3,7 @@
 // re-read when a node changes (debounced) and every 20 s. The broker decides; this page only shows, and asks for a
 // warm, an evict or a forget.
 
-import { askToken, authedFetch, getToken, onTokenChange, setBrokerToken } from "./token.js";
+import { askToken, authedFetch, hasToken, onTokenChange, setBrokerToken, setProxied } from "./token.js";
 
 const api = (path) => new URL(`../${path}`, location.href);
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -600,7 +600,7 @@ const lastResult = new Map(); // action key -> result element (kept across re-re
 const warmSummary = (b) => (b.up ? "" : "still down: ")
   + (b.detail ?? [b.started_container && "container started", b.warmed && "warmed", `up after ${b.waited_s.toFixed(1)}s`].filter(Boolean).join(", "));
 async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary }) {
-  if (!getToken() && !(await askToken())) return null; // the token dialog was cancelled
+  if (!hasToken() && !(await askToken())) return null; // the token dialog was cancelled
   const label = btn.textContent;
   btn.disabled = true;
   btn.setAttribute("aria-busy", "true");
@@ -646,10 +646,10 @@ async function forget(path, key, btn, cell, title, body) {
 // ---------- token ----------
 // A broker with no caller token refuses every write: say so once and hide the buttons (CSS, body[data-writes]).
 $("#token-btn").addEventListener("click", () => askToken());
-onTokenChange(({ token, broker }) => {
+onTokenChange(({ token, broker, proxied }) => {
   document.body.dataset.writes = broker === false ? "off" : "on";
   $("#readonly").hidden = broker !== false;
-  $("#token-btn").hidden = broker === false;
+  $("#token-btn").hidden = broker === false || proxied; // behind a proxy that adds the token there is none to type
   $("#token-btn").textContent = token ? "Broker token ✓" : "Broker token";
   $("#token-state").textContent = token ? "set for this tab" : "not set";
 });
@@ -817,6 +817,7 @@ async function boot() {
     config = c;
     order.push(...Object.keys(c.nodes));
     $("#version").textContent = `v${h.version}`;
+    setProxied(h.ingress);
     setBrokerToken(h.caller_token);
     setBrokerToken(h.operator_token, "operator");
     renderSnippets();

@@ -52,6 +52,12 @@ whatever the files say, the manual warm and evict routes answer 403, and `/healt
 enforced rules act through the services' own APIs (Ollama `keep_alive`, argus-http evict and warm), not through the
 agent token. [deploy/broker.staging.compose.yaml](../deploy/broker.staging.compose.yaml) runs one on `:8121`.
 
+`IRIS_INGRESS=1` is for a broker served through a proxy that authenticates the user and adds the bearer tokens
+itself, which is what the Home Assistant add-on does (ADR-0017). A browser write whose origin is the host it was sent
+to then passes the write guard under any host name, and the dashboard asks for no token. It grants nothing: every
+write route still needs its token, so the proxy must add it. Leave it unset everywhere else. The dashboard works under
+a path prefix either way; point the proxy at `/ui/`, with the trailing slash.
+
 ### Deploying a fleet by hand
 
 A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scripts/) read plain environment variables,

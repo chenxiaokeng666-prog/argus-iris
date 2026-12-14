@@ -34,7 +34,7 @@ from argus_cortex.gpu_wire import (
     LeaseStatus,
     TenantManifest,
 )
-from argus_cortex.server import WriteGuard, cross_site_refuse
+from argus_cortex.server import Refuse, WriteGuard, cross_site_refuse
 from argus_cortex.service import DIRECTORY_VERSION, DependencyCheck, DirectoryEntry, PeerLookup, install_health
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field, ValidationError
 import argus_iris
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
 from argus_iris.broker.caller_token import ensure_caller_token
-from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, load_config, report_only
+from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, ingress, load_config, report_only
 from argus_iris.broker.leases import LeaseConflict, LeaseRecord
 from argus_iris.broker.policy import Policy, load_policy
 from argus_iris.broker.probe import ProbeResult, probe
@@ -218,6 +218,29 @@ async def event_stream(
             yield f"event: {kind}\ndata: {item.model_dump_json()}\n\n"
 
 
+def same_host_allowed(refuse: Refuse) -> Refuse:
+    """*refuse*, but a write whose ``Origin`` is the host the browser sent it to always passes (``IRIS_INGRESS``).
+
+    cortex's guard accepts that only for an IP literal or ``localhost``: under DNS rebinding a hostile page is
+    same-host too. Behind Home Assistant's ingress the host is whatever the user calls Home Assistant
+    (``homeassistant.local``, a remote-access domain), which no config can list ahead of time. Rebinding gains
+    nothing here: every write route needs a bearer token (ADR-0013, ADR-0015), a rebound page has none, and only the
+    add-on's proxy adds one. ``X-Forwarded-Host`` counts as the host, for a reverse proxy in front of Home Assistant
+    that rewrites ``Host``. A write from any other origin is refused as before.
+    """
+
+    def _refuse(scope, headers) -> str | None:  # noqa: ANN001
+        origin = headers.get("origin")
+        if origin is not None:
+            sent_to = origin.partition("://")[2].lower()
+            hosts = {h.strip().lower() for h in (headers.get("host"), headers.get("x-forwarded-host")) if h}
+            if sent_to and sent_to in hosts:
+                return None
+        return refuse(scope, headers)
+
+    return _refuse
+
+
 def create_app(
     config: BrokerConfig | None = None, *, broker: Broker | None = None, poll: bool = True, policy: Policy | None = None
 ) -> FastAPI:
@@ -242,7 +265,9 @@ def create_app(
             await broker.aclose()
 
     app = FastAPI(title="argus-iris", version=argus_iris.__version__, lifespan=lifespan)
-    app.add_middleware(WriteGuard, refuse=cross_site_refuse(config.trusted_origins))
+    behind_ingress = ingress()
+    refuse = cross_site_refuse(config.trusted_origins)
+    app.add_middleware(WriteGuard, refuse=same_host_allowed(refuse) if behind_ingress else refuse)
     app.state.broker = broker
 
     # /health is argus-cortex's ServiceHealth, with the broker's own fields beside it. `status` keeps its meaning:
@@ -263,6 +288,8 @@ def create_app(
             # the value.
             "caller_token": bool(os.environ.get(config.caller_token_env, "").strip()),
             "operator_token": bool(os.environ.get(config.operator_token_env, "").strip()),
+            # A proxy in front adds the tokens (IRIS_INGRESS): the dashboard need not ask for them. Grants nothing.
+            "ingress": behind_ingress,
             "polls": broker.polls,
             "leases": {"active": len(broker.leases.active()), "tenants": len(broker.leases.tenants)},
             "agents": {name: s.reachable for name, s in broker.nodes.items()},
@@ -654,7 +681,7 @@ def create_app(
 
         @app.get("/", include_in_schema=False)
         async def root() -> RedirectResponse:
-            return RedirectResponse("/ui/")
+            return RedirectResponse("ui/")  # relative, so it stays under a proxy's path prefix (ingress)
 
         app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
 
