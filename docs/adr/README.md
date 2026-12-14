@@ -37,5 +37,7 @@ The records below were backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs (
 | [0013](0013-close-every-write-route-while-the-caller-token-is-unset.md) | Close every route that changes something while the caller token is unset | proposed | 2026-12-13 |
 | [0014](0014-a-standalone-broker-generates-its-own-caller-token.md) | A standalone broker generates its own caller token, kept in its state volume | proposed | 2026-12-13 |
 | [0015](0015-operators-edit-services-and-nodes-with-their-own-token.md) | Operators add services and nodes from the dashboard, with a token callers never hold | proposed | 2026-12-13 |
+| [0016](0016-outside-clients-read-a-versioned-surface.md) | Outside clients read a versioned surface, checked against a committed schema | proposed | 2026-12-14 |
+| [0017](0017-ingress-relaxes-the-write-guard-and-grants-nothing.md) | Behind ingress the broker accepts same-host writes and the dashboard stops asking for tokens; nothing is granted | proposed | 2026-12-14 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.
