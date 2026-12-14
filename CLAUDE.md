@@ -28,6 +28,9 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
 
 - `models.py` — agent snapshot and broker read models. Lease and tenant-manifest models come from
   `argus_cortex.gpu_wire`, directory models from `argus_cortex.service`.
+- `read_surface.py` — the routes and fields outside clients rely on (ADR-0016), versioned as
+  `wire.read_surface_version`; `read-surface-schema.json` is its committed schema (`make schema`). A change to
+  `NodeState`, `Resident` or `LeaseRecord` changes it: additive is a minor, anything else a major.
 - `agent/` — `iris-agent` (`[agent]` extra, `argus-iris agent`, :9110): NVML sampling, idle tracking, cgroup
   mapping, a minimal Docker client, and the allowlisted container actions.
 - `broker/` — `config.py`, `adapters/` (read-only), `state.py` (`Broker`), `leases.py` (`LeaseBook`), `policy.py`,
@@ -49,7 +52,8 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   (Config as Code OCL, written by Octopus).
   `argus-iris check` validates config and policy and lists what needs approval; `IRIS_REPORT_ONLY`
   (`config.report_only`) unenforces every rule, forces observe and refuses manual warm/evict (403), for the staging
-  broker (`deploy/broker.staging.compose.yaml`).
+  broker (`deploy/broker.staging.compose.yaml`). `IRIS_INGRESS` (`config.ingress()`, ADR-0017) is for the Home
+  Assistant add-on only: same-host writes pass the write guard and the dashboard stops asking for tokens.
 - `compose.yaml` includes `deploy/broker.compose.yaml` and `deploy/agent.compose.yaml` with `deploy/.env` (project
   `argus-iris`); `deploy/` holds the example broker config and policy.
 
@@ -60,6 +64,7 @@ make install   # uv venv + editable install with the "dev" extras
 make test      # pytest --tb=short -q
 make lint      # ruff check + format --check (pinned ruff 0.15.16)
 make format    # ruff format + --fix
+make schema     # regenerate read-surface-schema.json after a model change
 make dh-shared # sync-shared.mjs --check: vendor/dh must match .dh-shared.json
 make brand     # sync_brand.py --check: ui/brand must match .brand.json
 make brand-sync CORTEX=../argus-cortex # re-copy brand/packages/iris and rewrite .brand.json

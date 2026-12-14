@@ -18,7 +18,9 @@ CONFIG = {"nodes": {"rtx3090": {"agent_url": "http://rtx3090:9110"}}}
 def test_dashboard_is_served() -> None:
     with TestClient(create_app(broker=Broker(BrokerConfig.model_validate(CONFIG)), poll=False)) as client:
         r = client.get("/", follow_redirects=False)
-        assert r.status_code == 307 and r.headers["location"] == "/ui/"
+        # Relative, so it stays under a proxy's path prefix (#156); from / it is still /ui/.
+        assert r.status_code == 307 and r.headers["location"] == "ui/"
+        assert client.get("/").url.path == "/ui/"
         page = client.get("/ui/")
         assert page.status_code == 200 and "text/html" in page.headers["content-type"]
         # Everything the page references is packaged.

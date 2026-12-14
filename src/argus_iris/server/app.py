@@ -17,8 +17,9 @@ import contextlib
 import hmac
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
+from typing import Literal
 
 import structlog
 from argus_cortex.auth import check_bearer
@@ -33,7 +34,7 @@ from argus_cortex.gpu_wire import (
     LeaseStatus,
     TenantManifest,
 )
-from argus_cortex.server import WriteGuard, cross_site_refuse
+from argus_cortex.server import Refuse, WriteGuard, cross_site_refuse
 from argus_cortex.service import DIRECTORY_VERSION, DependencyCheck, DirectoryEntry, PeerLookup, install_health
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
@@ -45,13 +46,14 @@ from pydantic import BaseModel, Field, ValidationError
 import argus_iris
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
 from argus_iris.broker.caller_token import ensure_caller_token
-from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, load_config, report_only
+from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, ingress, load_config, report_only
 from argus_iris.broker.leases import LeaseConflict, LeaseRecord
 from argus_iris.broker.policy import Policy, load_policy
 from argus_iris.broker.probe import ProbeResult, probe
 from argus_iris.broker.registry import NODE_NAME, NodeConflict, OperatorConflict, RegistrationError
 from argus_iris.broker.state import Broker
 from argus_iris.models import NodeState, Resident
+from argus_iris.read_surface import READ_SURFACE_VERSION, StreamReady
 
 log = structlog.get_logger("argus_iris.server")
 
@@ -196,6 +198,49 @@ class ProbeRequest(BaseModel):
     timeout_s: float = Field(3.0, gt=0, le=10)
 
 
+async def event_stream(
+    broker: Broker, ready: StreamReady, disconnected: Callable[[], Awaitable[bool]]
+) -> AsyncIterator[str]:
+    """``GET /events``: the current state, a ``ready`` that ends that replay, then each change (ReadEvents)."""
+    async with broker.subscribe() as queue:
+        # Current state first, so a fresh page needs no separate fetch.
+        for state in list(broker.nodes.values()):
+            yield f"event: node\ndata: {state.model_dump_json()}\n\n"
+        for rec in broker.leases.active():
+            yield f"event: lease\ndata: {rec.model_dump_json()}\n\n"
+        yield f"event: ready\ndata: {ready.model_dump_json()}\n\n"
+        while not await disconnected():
+            try:
+                kind, item = await asyncio.wait_for(queue.get(), SSE_KEEPALIVE_S)
+            except TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            yield f"event: {kind}\ndata: {item.model_dump_json()}\n\n"
+
+
+def same_host_allowed(refuse: Refuse) -> Refuse:
+    """*refuse*, but a write whose ``Origin`` is the host the browser sent it to always passes (``IRIS_INGRESS``).
+
+    cortex's guard accepts that only for an IP literal or ``localhost``: under DNS rebinding a hostile page is
+    same-host too. Behind Home Assistant's ingress the host is whatever the user calls Home Assistant
+    (``homeassistant.local``, a remote-access domain), which no config can list ahead of time. Rebinding gains
+    nothing here: every write route needs a bearer token (ADR-0013, ADR-0015), a rebound page has none, and only the
+    add-on's proxy adds one. ``X-Forwarded-Host`` counts as the host, for a reverse proxy in front of Home Assistant
+    that rewrites ``Host``. A write from any other origin is refused as before.
+    """
+
+    def _refuse(scope, headers) -> str | None:  # noqa: ANN001
+        origin = headers.get("origin")
+        if origin is not None:
+            sent_to = origin.partition("://")[2].lower()
+            hosts = {h.strip().lower() for h in (headers.get("host"), headers.get("x-forwarded-host")) if h}
+            if sent_to and sent_to in hosts:
+                return None
+        return refuse(scope, headers)
+
+    return _refuse
+
+
 def create_app(
     config: BrokerConfig | None = None, *, broker: Broker | None = None, poll: bool = True, policy: Policy | None = None
 ) -> FastAPI:
@@ -220,7 +265,9 @@ def create_app(
             await broker.aclose()
 
     app = FastAPI(title="argus-iris", version=argus_iris.__version__, lifespan=lifespan)
-    app.add_middleware(WriteGuard, refuse=cross_site_refuse(config.trusted_origins))
+    behind_ingress = ingress()
+    refuse = cross_site_refuse(config.trusted_origins)
+    app.add_middleware(WriteGuard, refuse=same_host_allowed(refuse) if behind_ingress else refuse)
     app.state.broker = broker
 
     # /health is argus-cortex's ServiceHealth, with the broker's own fields beside it. `status` keeps its meaning:
@@ -230,14 +277,19 @@ def create_app(
         down = sum(not s.reachable for s in broker.nodes.values())
         return DependencyCheck(ok=not down, detail=f"{down} of {len(broker.nodes)} unreachable" if down else None)
 
+    def broker_mode() -> Literal["observe-only", "admission"]:
+        return "observe-only" if config.admission == "observe" else "admission"
+
     def own_health() -> dict:
         return {
-            "mode": "observe-only" if config.admission == "observe" else "admission",
+            "mode": broker_mode(),
             "report_only": report_only(),
             # Whether the broker has a caller token, so the dashboard knows if its write buttons can work. Never
             # the value.
             "caller_token": bool(os.environ.get(config.caller_token_env, "").strip()),
             "operator_token": bool(os.environ.get(config.operator_token_env, "").strip()),
+            # A proxy in front adds the tokens (IRIS_INGRESS): the dashboard need not ask for them. Grants nothing.
+            "ingress": behind_ingress,
             "polls": broker.polls,
             "leases": {"active": len(broker.leases.active()), "tenants": len(broker.leases.tenants)},
             "agents": {name: s.reachable for name, s in broker.nodes.items()},
@@ -259,6 +311,7 @@ def create_app(
             "tenant_version": TENANT_VERSION,
             "resident_version": RESIDENT_VERSION,
             "directory_version": DIRECTORY_VERSION,
+            "read_surface_version": READ_SURFACE_VERSION,  # iris's own read surface (argus_iris.read_surface, ADR-0016)
         },
         checks={"agents": agents_reachable},
         extra=own_health,
@@ -281,22 +334,9 @@ def create_app(
 
     @app.get("/events")
     async def events(request: Request) -> StreamingResponse:
-        async def stream() -> AsyncIterator[str]:
-            async with broker.subscribe() as queue:
-                # Current state first, so a fresh page needs no separate fetch.
-                for state in list(broker.nodes.values()):
-                    yield f"event: node\ndata: {state.model_dump_json()}\n\n"
-                for rec in broker.leases.active():
-                    yield f"event: lease\ndata: {rec.model_dump_json()}\n\n"
-                while not await request.is_disconnected():
-                    try:
-                        kind, item = await asyncio.wait_for(queue.get(), SSE_KEEPALIVE_S)
-                    except TimeoutError:
-                        yield ": keepalive\n\n"
-                        continue
-                    yield f"event: {kind}\ndata: {item.model_dump_json()}\n\n"
-
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+        ready = StreamReady(mode=broker_mode(), report_only=report_only())
+        stream = event_stream(broker, ready, request.is_disconnected)
+        return StreamingResponse(stream, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @app.get("/metrics")
     async def metrics() -> Response:
@@ -311,6 +351,13 @@ def create_app(
             raise HTTPException(403, f"this route is closed: {config.caller_token_env} is not set on the broker")
         if not check_bearer(authorization, token):
             raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
+
+    @app.get("/auth/caller", status_code=204)
+    async def auth_caller(authorization: str | None = Header(default=None)) -> Response:
+        """Whether the presented bearer token is the caller token, changing nothing: 204 yes, 401 no, 403 while the
+        broker has none. For a client checking a token a user typed, before it offers warm and evict."""
+        check_caller(authorization)
+        return Response(status_code=204)
 
     def check_operator(authorization: str | None) -> None:
         """The /operator routes change iris's own services and nodes, and probe where they are told: the operator
@@ -634,7 +681,7 @@ def create_app(
 
         @app.get("/", include_in_schema=False)
         async def root() -> RedirectResponse:
-            return RedirectResponse("/ui/")
+            return RedirectResponse("ui/")  # relative, so it stays under a proxy's path prefix (ingress)
 
         app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
 

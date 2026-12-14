@@ -245,7 +245,13 @@ def test_http_api() -> None:
         # And it is the suite's contract: who it is, the wire versions it speaks, its dependency checks.
         contract = ServiceHealth.model_validate(health)
         assert contract.service == "argus-iris" and contract.checks["agents"].ok
-        assert set(contract.wire) == {"lease_version", "tenant_version", "resident_version", "directory_version"}
+        assert set(contract.wire) == {
+            "lease_version",
+            "tenant_version",
+            "resident_version",
+            "directory_version",
+            "read_surface_version",
+        }
         assert client.get("/health", params={"checks": "0"}).json()["checks"] == {}
         # An unreachable agent is degraded on the very next read (the check is not cached), and still a 200.
         broker.nodes["rtx4060"].reachable = False
