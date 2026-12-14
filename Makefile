@@ -1,6 +1,6 @@
 UV ?= uv
 
-.PHONY: help install lint format test ui-properties build clean dh-shared
+.PHONY: help install lint format test schema ui-properties build clean dh-shared
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -19,6 +19,9 @@ format:  ## Ruff autoformat + autofix
 
 test:  ## Run the test suite
 	$(UV) run --no-sync pytest --tb=short -q
+
+schema:  ## Regenerate the committed read-surface-schema.json (tests fail when it is stale)
+	$(UV) run --no-sync python -c "from pathlib import Path; from argus_iris.read_surface import READ_SCHEMA_FILE, read_surface_schema; Path(READ_SCHEMA_FILE).write_text(read_surface_schema(), encoding='utf-8')"
 
 ui-properties:  ## Bombadil explores the dashboard on a seeded broker (needs node and Chrome; TIME_LIMIT=60s per mode)
 	cd tests/bombadil && npm ci --no-audit --no-fund
