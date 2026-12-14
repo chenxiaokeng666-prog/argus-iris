@@ -18,6 +18,7 @@ driver. It also reads `/proc` and `/sys/fs/cgroup` to tell which container a GPU
 | Windows with an NVIDIA driver | Not tested. Under Docker Desktop's WSL 2 backend NVML reports each card's memory, but WSL does not report per-process GPU memory, so a resident is only seen through its adapter (ComfyUI's and Ollama's own APIs). Reports are welcome. |
 | macOS | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
 | Raspberry Pi, other arm64 boards | No NVIDIA GPU, so no agent. Run the broker for agents on other machines. |
+| Home Assistant OS | No NVIDIA driver, so no agent. Home Assistant reads a broker over HTTP: see [iris in Home Assistant](home-assistant.md). |
 | AMD (ROCm), Intel, Apple GPUs | Not supported: there is no NVML. |
 
 When the agent cannot load NVML it keeps running. `/health` then shows `status: degraded` and an `nvml_error` such as

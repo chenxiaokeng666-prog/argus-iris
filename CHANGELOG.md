@@ -13,6 +13,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - `/events` sends a `ready` event after the replay on connect, with the surface version, `mode` and `report_only`.
 - `GET /auth/caller` says whether a presented bearer token is the caller token (204, 401, or 403 while the broker has
   none) and changes nothing.
+- [docs/home-assistant.md](docs/home-assistant.md) (#154): GPU sensors, warm and unload from automations and the
+  dashboard in the sidebar, with Home Assistant's own `rest` and `rest_command`. It says where each piece runs: the
+  agent does not run on Home Assistant OS.
 - Property tests for the dashboard (#110): Bombadil clicks, types and signs in at random on a broker seeded with fake
   GPUs and services (`tests/bombadil/`, `make ui-properties`, CI job `ui-properties`), once per broker mode (tokens
   set, no tokens, report-only), and checks the dashboard's properties in every state it reaches.
