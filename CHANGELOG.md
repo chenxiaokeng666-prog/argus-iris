@@ -6,6 +6,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- [docs/home-assistant.md](docs/home-assistant.md) (#154): GPU sensors, warm and unload from automations and the
+  dashboard in the sidebar, with Home Assistant's own `rest` and `rest_command`. It says where each piece runs: the
+  agent does not run on Home Assistant OS.
 - Property tests for the dashboard (#110): Bombadil clicks, types and signs in at random on a broker seeded with fake
   GPUs and services (`tests/bombadil/`, `make ui-properties`, CI job `ui-properties`), once per broker mode (tokens
   set, no tokens, report-only), and checks the dashboard's properties in every state it reaches.
