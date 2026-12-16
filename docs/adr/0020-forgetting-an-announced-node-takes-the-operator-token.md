@@ -7,7 +7,7 @@ superseded-by: []
 tags: [registry, nodes, security, auth]
 ---
 
-# 0019. Forgetting an announced node takes the operator token
+# 0020. Forgetting an announced node takes the operator token
 
 ## Context and problem
 
@@ -45,6 +45,9 @@ broker has none. `DELETE /tenants/{tenant}` keeps the caller token, since cortex
 - Bad: a script that forgets nodes with the caller token gets a 401 until it sends the operator token.
 - Bad: a broker without an operator token cannot forget a node over the API. Set one, or stop the broker and remove the
   node from `registrations.json`.
+- Bad: a proxy that adds the tokens (ADR-0017) has to pick the operator token for this route. The Home Assistant
+  add-on's adds it only under `/operator`, so Forget on a node answers 401 there, and a token typed in the dashboard
+  does not help, because that proxy drops it. The add-on needs that change before it ships a broker with this one.
 - It guards names that are already held. What a new name may receive is not decided here.
 
 ## When to revisit

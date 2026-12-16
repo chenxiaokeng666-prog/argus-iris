@@ -495,7 +495,7 @@ function renderRegistry() {
   fill($("table.node-list tbody"), registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
     if (n.origin === "agent") {
-      // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0019).
+      // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0020).
       const btn = el("button", { type: "button", class: "btn ghost small", "data-needs": "operator", text: "Forget" });
       btn.addEventListener("click", () => forget(`nodes/${encodeURIComponent(n.name)}`, `node:${n.name}`, btn, cell,
         `Forget node ${n.name}?`, "iris stops polling it and its services. If its agent is still running it announces itself again within a minute.", "operator"));

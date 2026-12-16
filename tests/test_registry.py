@@ -319,7 +319,7 @@ def test_nodes_announce_with_the_agent_token(api) -> None:
 
 
 def test_only_the_operator_token_forgets_a_node(api, monkeypatch) -> None:
-    """ADR-0019: a forget frees the name for another address, so the token every service holds must not do it."""
+    """ADR-0020: a forget frees the name for another address, so the token every service holds must not do it."""
     client, broker = api
     agent = {"Authorization": f"Bearer {AGENT}"}
     assert client.post(

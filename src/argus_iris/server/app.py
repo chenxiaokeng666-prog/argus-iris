@@ -526,7 +526,7 @@ def create_app(
     async def forget_node(name: str, authorization: str | None = Header(default=None)) -> dict:
         """Forget an announced node (a host taken out of service, or moved to another address). Needs the operator
         token: a forgotten name is free for any agent to announce elsewhere, and the node's services and their
-        tenants' admin tokens follow it (ADR-0012, ADR-0019). Configured nodes stay: edit the config file."""
+        tenants' admin tokens follow it (ADR-0012, ADR-0020). Configured nodes stay: edit the config file."""
         check_operator(authorization)
         if name in broker.registry.file_nodes:
             raise HTTPException(409, f"node {name!r} is in the config file")

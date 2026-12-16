@@ -43,9 +43,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 ### Changed
 
 - **Breaking, security:** `DELETE /nodes/{name}` (forget an announced node) needs the operator token,
-  `IRIS_OPERATOR_TOKEN`, not the caller token every service holds (ADR-0019). Forgetting frees the name for another
+  `IRIS_OPERATOR_TOKEN`, not the caller token every service holds (ADR-0020). Forgetting frees the name for another
   address, and the node's services and their tenants' admin tokens go with it, so ADR-0012 meant it to be an operator's
   step. It answers 403 while the broker has no operator token. The dashboard asks for that token on a node's Forget.
+  A proxy that adds the tokens (`IRIS_INGRESS`, the Home Assistant add-on) must send the operator token for this route
+  too, not only under `/operator`: until it does, Forget on a node answers 401 there.
 - `ui/brand/` is checked like `vendor/dh/`: CI fails if a file there is added, removed or edited without
   `make brand-sync`. The copy is argus-cortex `brand/packages/iris`.
 - Octopus Deploy is optional: [docs/operating.md](docs/operating.md#deploying-a-fleet-by-hand) shows the same deploy

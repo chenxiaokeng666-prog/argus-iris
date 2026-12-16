@@ -209,7 +209,7 @@ def test_connect_snippets_keep_the_brokers_path_prefix(page: str, broker: str) -
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's forget")
 def test_forgetting_a_node_sends_the_operator_token_and_a_tenant_the_callers() -> None:
-    """ADR-0019: the token dialog and the request both use the operator kind for a node, the caller's otherwise."""
+    """ADR-0020: the token dialog and the request both use the operator kind for a node, the caller's otherwise."""
     src = (resources.files("argus_iris") / "ui" / "app.js").read_text()
     script = "\n".join(
         [

@@ -129,7 +129,7 @@ every minute (`POST /nodes`, authenticated with the agent token) and becomes a n
 lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often without `IRIS_AGENT_URL`), its
 announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). `/registry` shows the last refused
 announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the operator token
-(`IRIS_OPERATOR_TOKEN`, ADR-0019); without one, stop the broker and remove the node from `registrations.json`.
+(`IRIS_OPERATOR_TOKEN`, ADR-0020); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
 ### Adding services and nodes without editing the config
