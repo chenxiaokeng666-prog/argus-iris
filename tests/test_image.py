@@ -105,6 +105,18 @@ def test_only_the_agent_runs_as_root_and_it_holds_the_docker_socket() -> None:
             assert not _docker_socket(other), f"{file}: {name} mounts the Docker socket"
 
 
+def test_the_standalone_agent_stays_on_loopback() -> None:
+    """IRIS_BIND puts the broker on the LAN. The agent holds the Docker socket, so it must not follow, and a `:ro`
+    socket must not be mistaken for a restriction: it protects the file, not the API behind it."""
+    spec = _compose("standalone/compose.yaml")["agent"]
+    assert spec["environment"]["IRIS_AGENT_HOST"] == "127.0.0.1"
+    assert "IRIS_AGENT_TOKEN" not in spec["environment"]  # without one the agent refuses every container action
+    sockets = [v for v in spec["volumes"] if _docker_socket({"volumes": [v]})]
+    assert sockets == ["/var/run/docker.sock:/var/run/docker.sock"]
+    nodes = yaml.safe_load((ROOT / "deploy/standalone/iris.yaml").read_text())["nodes"]
+    assert [n["agent_url"] for n in nodes.values()] == ["http://127.0.0.1:9110"]
+
+
 def _unpinned(text: str | None = None) -> list[str]:
     """Every FROM and COPY --from in the Dockerfile that names an image without a digest (stages are fine)."""
     args = dict(a.split("=", 1) for a in _instructions("ARG", text) if "=" in a)
