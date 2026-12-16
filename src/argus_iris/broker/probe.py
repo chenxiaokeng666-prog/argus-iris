@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import errno
 import ipaddress
+import json
 import socket
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -26,6 +27,7 @@ DOCS = [
     "https://github.com/smk762/argus-iris/blob/dev/docs/compatibility.md",
 ]
 MAX_TIMEOUT_S = 10.0
+MAX_BODY_BYTES = 64 * 1024  # enough for a health JSON document; the rest is never buffered
 
 
 class Step(BaseModel):
@@ -70,8 +72,26 @@ def _source_address(family: int, addr: str, port: int) -> str | None:
     return None
 
 
+def _command_source(source: str | None) -> str:
+    """An address safe to paste into a shell hint, or a placeholder.
+
+    ``source`` is interpolated into commands an operator runs as root. Only an IP or CIDR is rendered, and the
+    rendered text is ``ipaddress``'s, never the original string.
+    """
+    if source:
+        try:
+            net = ipaddress.ip_network(source, strict=False)
+        except ValueError:
+            net = None
+        if net is not None:
+            if net.prefixlen == net.max_prefixlen:
+                return str(net.network_address)
+            return str(net)
+    return "<the broker's address>"
+
+
 def _firewall(port: int, source: str | None) -> Hint:
-    src = source or "<the broker's address>"
+    src = _command_source(source)
     return Hint(
         problem=(
             f"Nothing answered on port {port} within the timeout: a firewall is dropping the connection, or the host "
@@ -112,6 +132,34 @@ def _refused(host: str, port: int, loopback: bool, container: bool) -> Hint:
             "127.0.0.1",
         ],
     )
+
+
+def _json_media(content_type: str | None) -> bool:
+    if not content_type:
+        return False
+    media = content_type.split(";", 1)[0].strip().lower()
+    return media == "application/json" or media.endswith("+json")
+
+
+async def _read_capped(resp: httpx.Response, limit: int) -> bytes:
+    buf = bytearray()
+    async for chunk in resp.aiter_bytes():
+        take = limit - len(buf)
+        if take <= 0:
+            break
+        buf += chunk[:take]
+        if len(buf) >= limit:
+            break
+    return bytes(buf)
+
+
+async def _fetch_limited(
+    client: httpx.AsyncClient, url: str, timeout_s: float
+) -> tuple[int, str | None, str | None, bytes]:
+    """GET *url*, keeping at most ``MAX_BODY_BYTES``. The caller bounds the whole call with ``wait_for``."""
+    async with client.stream("GET", url, timeout=timeout_s, follow_redirects=False) as resp:
+        body = await _read_capped(resp, MAX_BODY_BYTES)
+        return resp.status_code, resp.headers.get("content-type"), resp.headers.get("location"), body
 
 
 async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) -> ProbeResult:
@@ -188,8 +236,10 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
     out.steps.append(Step(step="connect", ok=True, detail=f"{addr}:{port} accepts connections"))
 
     try:
-        resp = await client.get(url, timeout=timeout_s, follow_redirects=False)
-    except httpx.HTTPError as exc:
+        # timeout_s on the request resets per read, so a drip that keeps coming never trips it. wait_for bounds the
+        # whole step, and the read stops at MAX_BODY_BYTES so a large body is not buffered.
+        status, content_type, location, raw = await asyncio.wait_for(_fetch_limited(client, url, timeout_s), timeout_s)
+    except (httpx.HTTPError, TimeoutError) as exc:
         out.steps.append(Step(step="http", ok=False, detail=f"{type(exc).__name__}: {exc}"[:300]))
         problem = "The port is open, but it did not answer HTTP."
         tries = [f"Check that port {port} is the service's HTTP port"]
@@ -202,21 +252,22 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
             tries.append("If the service only speaks HTTPS, use https://")
         out.hints.append(Hint(problem=problem, try_=tries))
         return out
-    out.status = resp.status_code
-    out.content_type = resp.headers.get("content-type")
-    with contextlib.suppress(ValueError):
-        body = resp.json()
-        out.health_contract = isinstance(body, dict) and "status" in body
-    ok = 200 <= resp.status_code < 300  # iris's adapters follow no redirect and raise on 3xx
-    out.steps.append(Step(step="http", ok=ok, detail=f"HTTP {resp.status_code}"))
-    if resp.status_code in (401, 403):
+    out.status = status
+    out.content_type = content_type
+    if _json_media(content_type):
+        with contextlib.suppress(ValueError, UnicodeError):
+            body = json.loads(raw)
+            out.health_contract = isinstance(body, dict) and "status" in body
+    ok = 200 <= status < 300  # iris's adapters follow no redirect and raise on 3xx
+    out.steps.append(Step(step="http", ok=ok, detail=f"HTTP {status}"))
+    if status in (401, 403):
         out.hints.append(
             Hint(
                 problem="Reachable, but the service wants a token.",
                 try_=["Enter the service's token in the form: iris sends it as a bearer token"],
             )
         )
-    elif resp.status_code == 404:
+    elif status == 404:
         out.hints.append(
             Hint(
                 problem=f"Reachable, but {parts.path or '/'} is not a route there.",
@@ -226,10 +277,10 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
                 ],
             )
         )
-    elif 300 <= resp.status_code < 400:
-        where = resp.headers.get("location", "elsewhere")
+    elif 300 <= status < 400:
+        where = location or "elsewhere"
         out.hints.append(Hint(problem=f"The service redirects to {where}.", try_=["Use the address it redirects to"]))
-    elif resp.status_code >= 500:
+    elif status >= 500:
         out.hints.append(Hint(problem="Reachable, but the service reports an error.", try_=["Check its logs"]))
     out.ok = ok
     return out
