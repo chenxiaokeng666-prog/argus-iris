@@ -205,3 +205,39 @@ def test_connect_snippets_keep_the_brokers_path_prefix(page: str, broker: str) -
     env, services = json.loads(res.stdout)
     assert "node: gpu7," in services  # the iris.yaml example names this broker's first node
     assert f"ARGUS_GPU_BROKER_URL={broker}" in env.splitlines()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's forget")
+def test_forgetting_a_node_sends_the_operator_token_and_a_tenant_the_callers() -> None:
+    """ADR-0020: the token dialog and the request both use the operator kind for a node, the caller's otherwise."""
+    src = (resources.files("argus_iris") / "ui" / "app.js").read_text()
+    script = "\n".join(
+        [
+            "const api = (p) => p, seen = [], lastResult = new Map(), loadRegistry = () => {};",
+            "const hasToken = (k = 'caller') => { seen.push(['has', k]); return false; };",
+            "const askToken = async (k = 'caller') => { seen.push(['ask', k]); return 't'; };",
+            "const authedFetch = async (p, init, { kind = 'caller' } = {}) => { seen.push([init.method, p, kind]);",
+            "  return { ok: true, json: async () => ({}) }; };",
+            "const confirmForget = async () => true;",
+            "const el = () => ({ cloneNode: () => ({}) });",
+            "const btn = { setAttribute() {}, removeAttribute() {} }, cell = { querySelector: () => null, append() {} };",
+            src[src.index("async function runAction") : src.index("const confirmDlg")],
+            src[src.index("async function forget") : src.index("// ---------- token")],
+            "(async () => {",
+            src[src.index("forget(`nodes/") : src.index(");", src.index("forget(`nodes/"))].replace(
+                "forget(`nodes/", "const n = { name: 'gpu1' }; await forget(`nodes/"
+            )
+            + ";",
+            "await forget('tenants/t', 'tenant:t', btn, cell, '', '');",
+            "console.log(JSON.stringify(seen)); })();",
+        ]
+    )
+    out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out == [
+        ["has", "operator"],
+        ["ask", "operator"],
+        ["DELETE", "nodes/gpu1", "operator"],
+        ["has", "caller"],
+        ["ask", "caller"],
+        ["DELETE", "tenants/t", "caller"],
+    ]
