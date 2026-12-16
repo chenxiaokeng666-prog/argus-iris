@@ -11,7 +11,11 @@ source "$(dirname "$0")/lib.sh"
 env_name=$(var IRIS_ENV)
 tag=$(var IRIS_TAG)
 root=$(var IRIS_DEPLOY_ROOT "/srv/argus-iris/$env_name")
-install -d -m 0750 "$root"
+# Since 0.3.0 the image runs as uid 8120 in group argus (gid 8120), not root: the `check` below and the broker itself
+# read these files, so they are root-owned, group argus, mode 640, like broker.env (deploy-broker.sh). A file rendered
+# by an older release is root:root and gets the group here too; deploy-broker.sh keeps it when nothing changed.
+gid=$(var IRIS_SECRETS_GID 8120)
+install -d -m 0750 -g "$gid" "$root"
 
 # The live config lists LAN hosts and stays out of git. With Config as Code every non-sensitive Octopus variable is
 # committed to this public repo, so Octopus holds both files as sensitive variables, base64 (a sensitive value is one
@@ -23,7 +27,9 @@ config_body=$(body IRIS_CONFIG_BODY IRIS_CONFIG_B64)
 policy_body=$(body IRIS_POLICY_BODY IRIS_POLICY_B64 "residents: []")
 printf '%s\n' "$config_body" >"$root/iris.yaml.next"
 printf '%s\n' "$policy_body" >"$root/policy.yaml.next"
-chmod 0640 "$root/iris.yaml.next" "$root/policy.yaml.next"
+for f in iris.yaml.next policy.yaml.next iris.yaml policy.yaml; do
+  if [ -f "$root/$f" ]; then chgrp "$gid" "$root/$f"; chmod 0640 "$root/$f"; fi
+done
 if [ -f "$root/iris.yaml" ]; then
   diff -u "$root/policy.yaml" "$root/policy.yaml.next" --label deployed --label next || true
   diff -u "$root/iris.yaml" "$root/iris.yaml.next" --label deployed --label next || true
