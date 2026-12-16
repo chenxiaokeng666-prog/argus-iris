@@ -28,26 +28,32 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
 
 - `models.py` — agent snapshot and broker read models. Lease and tenant-manifest models come from
   `argus_cortex.gpu_wire`, directory models from `argus_cortex.service`.
+- `read_surface.py` — the routes and fields outside clients rely on (ADR-0016), versioned as
+  `wire.read_surface_version`; `read-surface-schema.json` is its committed schema (`make schema`). A change to
+  `NodeState`, `Resident` or `LeaseRecord` changes it: additive is a minor, anything else a major.
 - `agent/` — `iris-agent` (`[agent]` extra, `argus-iris agent`, :9110): NVML sampling, idle tracking, cgroup
   mapping, a minimal Docker client, and the allowlisted container actions.
 - `broker/` — `config.py`, `adapters/` (read-only), `state.py` (`Broker`), `leases.py` (`LeaseBook`), `policy.py`,
   `residency.py`, `resident_facts.py` (what residency and the actions both read), `actions.py` (warm/evict),
   `registry.py` (self-registration), `directory.py` (service directory), `caller_token.py` (a standalone broker's
-  generated caller and operator tokens, ADR-0014), `probe.py` (can the broker reach an address, and what to try;
-  ADR-0015). Operator-added services and nodes live in `registry.py` (ADR-0015).
+  generated caller and operator tokens, ADR-0014, and the agent token made for a pairing command, ADR-0019), `probe.py` (can the broker reach an address, and what to try;
+  ADR-0015), `advertise.py` (zeroconf, `IRIS_ZEROCONF`, the `[zeroconf]` extra; ADR-0018). Operator-added services and nodes live in `registry.py` (ADR-0015).
 - `server/app.py` — the broker API (`[server]` extra, `argus-iris serve`, :8120).
 - `ui/` — the dashboard at `/ui/`: plain HTML and ES modules, no build step, shipped in the wheel. It is a thin
   client over the broker's routes and never computes what the broker decides. `brand/` (from argus-cortex
   `brand/packages/iris`) and `vendor/dh/` (`dh-tokens.css`, `dh-theme.js` from dh-shared 1.2.8 via argus-sightline)
-  are copies: **never edit them**, re-copy from a newer sync; CI job `dh-shared` runs the vendored
+  are copies: **never edit them**, re-copy from a newer sync. CI job `dh-shared` runs the vendored
   `sync-shared.mjs --check` only if its sha256 matches `DH_SHARED_CHECKER_SHA256` in ci.yml, so a re-sync updates
-  that too. Colours come from `--dh-*` tokens only.
+  that too. CI job `brand` checks `brand/` the same way (`.brand.json`, `make brand`, `make brand-sync CORTEX=…`).
+  Colours come from `--dh-*` tokens only.
 - `cli.py` — `argus-iris` (`serve`, `agent`, `check`, `token`, `version`).
-- `.octopus/` — Octopus Deploy (#65): `scripts/` and `runbooks/` read plain env only (the step's inline prelude
-  exports them), `terraform/` (the Octopus space), `project/` (Config as Code OCL, written by Octopus).
+- `.octopus/` — Octopus Deploy (#65), optional: iris must never need it. `scripts/` and `runbooks/` read plain env
+  only, so they run by hand too (the step's inline prelude exports them), `terraform/` (the Octopus space), `project/`
+  (Config as Code OCL, written by Octopus).
   `argus-iris check` validates config and policy and lists what needs approval; `IRIS_REPORT_ONLY`
   (`config.report_only`) unenforces every rule, forces observe and refuses manual warm/evict (403), for the staging
-  broker (`deploy/broker.staging.compose.yaml`).
+  broker (`deploy/broker.staging.compose.yaml`). `IRIS_INGRESS` (`config.ingress()`, ADR-0017) is for the Home
+  Assistant add-on only: same-host writes pass the write guard and the dashboard stops asking for tokens.
 - `compose.yaml` includes `deploy/broker.compose.yaml` and `deploy/agent.compose.yaml` with `deploy/.env` (project
   `argus-iris`); `deploy/` holds the example broker config and policy.
 
@@ -58,7 +64,11 @@ make install   # uv venv + editable install with the "dev" extras
 make test      # pytest --tb=short -q
 make lint      # ruff check + format --check (pinned ruff 0.15.16)
 make format    # ruff format + --fix
+make schema     # regenerate read-surface-schema.json after a model change
 make dh-shared # sync-shared.mjs --check: vendor/dh must match .dh-shared.json
+make brand     # sync_brand.py --check: ui/brand must match .brand.json
+make brand-sync CORTEX=../argus-cortex # re-copy brand/packages/iris and rewrite .brand.json
+make ui-properties # Bombadil explores the dashboard on a seeded fake broker (tests/bombadil/), per broker mode
 ```
 
 Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.

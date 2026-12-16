@@ -1,0 +1,11 @@
+{
+  "name": "iris-ui-properties",
+  "private": true,
+  "description": "Bombadil property tests for the iris dashboard (#110)",
+  "scripts": {
+    "test": "./run.sh"
+  },
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.7.10"
+  }
+}

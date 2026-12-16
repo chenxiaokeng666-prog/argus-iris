@@ -1,5 +1,9 @@
 # Deploying iris with Octopus Deploy
 
+Optional. iris needs no Octopus: these scripts read plain environment variables and run the same by hand
+([docs/operating.md](../docs/operating.md#deploying-a-fleet-by-hand)). Octopus adds a staging gate, approvals and
+runbooks on top.
+
 Issue [#65](https://github.com/smk762/argus-iris/issues/65). Octopus Cloud deploys the broker and the agents through
 polling Tentacles: Staging (a report-only broker on `:8121`), then Production (the broker on `:8120` and every agent).
 
@@ -49,7 +53,7 @@ script exports the variables and calls one of them (see [Steps](#steps)).
    | `HOST_IP` | the LAN address services bind to | per target |
    | `IRIS_BROKER_URL` | the production broker's URL | Production |
    | `IRIS_AGENT_CONTAINERS` | e.g. `comfyui` | per target |
-   | `IRIS_AGENT_TOKEN`, `ARGUS_GPU_BROKER_TOKEN`, `ARGUS_ADMIN_TOKEN`, `RAG_CHAT_API_KEY` | | Production only |
+   | `IRIS_AGENT_TOKEN`, `ARGUS_GPU_BROKER_TOKEN`, `IRIS_OPERATOR_TOKEN`, `ARGUS_ADMIN_TOKEN`, `RAG_CHAT_API_KEY` | | Production only |
 
    The deploy step writes the production tokens to `$IRIS_DEPLOY_ROOT/secrets/broker.env` (root, group 8120, mode
    640) and the broker reads them from there, not from its container environment

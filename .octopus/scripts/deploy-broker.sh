@@ -30,10 +30,11 @@ case "$env_name" in
   *) echo "unknown environment: $env_name" >&2; exit 2 ;;
 esac
 
-# The Octopus step exports the tokens to this script; production keeps them for broker.env, and no environment gets
-# them past here, so no docker or compose call sees one.
+# Whoever runs this (an Octopus step, or you by hand) exports the tokens to it; production keeps them for broker.env,
+# and no environment gets them past here, so no docker or compose call sees one.
+TOKEN_NAMES=(ARGUS_GPU_BROKER_TOKEN IRIS_OPERATOR_TOKEN IRIS_AGENT_TOKEN ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY)
 declare -A token=()
-for t in ARGUS_GPU_BROKER_TOKEN IRIS_AGENT_TOKEN ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY; do
+for t in "${TOKEN_NAMES[@]}"; do
   if [ -n "${secrets:-}" ] && [ -n "${!t:-}" ]; then token[$t]=${!t}; fi
   unset "$t"
 done
@@ -42,14 +43,17 @@ docker compose --progress quiet -p "$project" -f "$repo/deploy/$file" pull "$ser
 
 # broker.env: root-owned, group argus (gid 8120, the image user's group), mode 640, the one shape argus_cortex.settings
 # reads from a group-readable file. Written beside itself and renamed, so the broker never sees half a file. Only the
-# names are printed. The broker copies its tokens in at start, so a changed file counts as a change below.
+# names are printed. The broker copies its tokens in at start, so a changed file counts as a change below. Given no
+# token at all, leave the file as it is: a run by hand without them must not empty the broker's tokens.
 tokens_changed=0
-if [ -n "${secrets:-}" ]; then
+if [ -n "${secrets:-}" ] && [ "${#token[@]}" -eq 0 ]; then
+  echo "broker.env: no tokens given, left as it is"
+elif [ -n "${secrets:-}" ]; then
   install -d -m 0750 -g "$(var IRIS_SECRETS_GID 8120)" "$secrets"
   next=$(mktemp "$secrets/.broker.env.XXXXXX")
   chmod 0640 "$next"; chgrp "$(var IRIS_SECRETS_GID 8120)" "$next"
   names=()
-  for t in ARGUS_GPU_BROKER_TOKEN IRIS_AGENT_TOKEN ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY; do
+  for t in "${TOKEN_NAMES[@]}"; do
     if [ -n "${token[$t]:-}" ]; then printf '%s=%s\n' "$t" "${token[$t]}" >>"$next"; names+=("$t"); fi
   done
   if [ -f "$secrets/broker.env" ] && cmp -s "$secrets/broker.env" "$next"; then

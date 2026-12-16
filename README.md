@@ -98,7 +98,7 @@ Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the br
 `docker compose down` stops both. The tokens live in the `iris-state` volume with the registrations, so
 `docker compose down -v` deletes them, and the next start makes new ones.
 
-**Without Docker** (Python 3.11+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
+**Without Docker** (Python 3.12+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
 
 ```bash
 IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
@@ -113,10 +113,12 @@ uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy polic
 |---|---|---|
 | **Linux** + NVIDIA | yes | yes: tested on Ubuntu with Docker 29, and natively |
 | **Windows** + NVIDIA | yes (Docker Desktop or native) | not tested yet: Docker Desktop with WSL 2 should report VRAM totals, but WSL's NVML hides per-process usage, so attribution comes from the ComfyUI and Ollama APIs only. [Tell us how it goes.](https://github.com/smk762/argus-iris/issues/new/choose) |
-| **macOS** | yes (native) | no NVIDIA GPU, so no agent; a Mac can run the broker for agents on other machines |
+| **macOS** | yes (Docker or native) | no NVIDIA GPU, so no agent; a Mac can run the broker for agents on other machines |
+| **Raspberry Pi** (64-bit) | yes (Docker or native) | no NVIDIA GPU, so no agent: the broker watches agents on other machines |
+| **Home Assistant OS** | yes, on any machine Home Assistant reaches; [use iris from Home Assistant](https://github.com/smk762/argus-iris/blob/dev/docs/home-assistant.md) | no: Home Assistant OS ships no NVIDIA driver, so the agent runs on the GPU machine |
 | AMD, Intel or Apple GPUs | | not supported: the agent reads NVML (NVIDIA's management library) |
 
-On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
+The image is `linux/amd64` and, from 0.4.0, `linux/arm64`. On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
 
 ## More GPUs and more hosts
 
@@ -142,8 +144,10 @@ agent holds the Docker socket.
 ## Read more
 
 - [DESIGN.md](https://github.com/smk762/argus-iris/blob/dev/DESIGN.md): the problem, admission, scheduling and eviction, and what is built or still planned.
+- [docs/home-assistant.md](https://github.com/smk762/argus-iris/blob/dev/docs/home-assistant.md): GPU sensors, warm and unload from automations, and the dashboard in Home Assistant's sidebar.
 - [docs/operating.md](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md): deployment, adding services and GPU hosts, leases, the service directory.
-- [.octopus/](https://github.com/smk762/argus-iris/blob/dev/.octopus/README.md): deploying with Octopus Deploy, staging first, with runbooks. The write-up: [Moving a GPU broker from hand-run compose to Octopus Deploy](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/).
+- [docs/read-surface.md](https://github.com/smk762/argus-iris/blob/dev/docs/read-surface.md): the routes, fields and events your own client may rely on, and how they are versioned.
+- [.octopus/](https://github.com/smk762/argus-iris/blob/dev/.octopus/README.md): optional, deploying a fleet with Octopus Deploy, staging first, with runbooks. The same scripts [run by hand](https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#deploying-a-fleet-by-hand). The write-up: [Moving a GPU broker from hand-run compose to Octopus Deploy](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/).
 - [SECURITY.md](https://github.com/smk762/argus-iris/blob/dev/SECURITY.md): what each port can do, and how it is guarded.
 
 ## Develop

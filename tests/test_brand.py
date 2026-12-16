@@ -1,0 +1,157 @@
+"""ui/brand is a copy of argus-cortex brand/packages/iris. The lock check names the file that drifted."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+_SPEC = importlib.util.spec_from_file_location("sync_brand", ROOT / "scripts" / "sync_brand.py")
+assert _SPEC is not None and _SPEC.loader is not None
+sync_brand = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(sync_brand)
+
+
+def _tree(tmp: Path) -> Path:
+    """A repo whose brand copy matches the sync map, so one mutation is the only drift."""
+    dest = tmp / sync_brand.DEST
+    dest.mkdir(parents=True)
+    for name in sync_brand.COPY:
+        (dest / name).write_bytes(f"<{name}>\n".encode())
+    files = {name: sync_brand.file_hash(dest / name) for name in sync_brand.COPY}
+    omitted = {"argus-iris-mono.svg": "ab" * 32}
+    commit = "a" * 40
+    lock = {
+        "name": "argus-brand",
+        "version": commit,
+        "source": {
+            "repo": sync_brand.SOURCE_REPO,
+            "path": sync_brand.SOURCE_PATH,
+            "ref": "dev",
+            "commit": commit,
+        },
+        "checksum": sync_brand.set_hash({**omitted, **files}),
+        "dest": sync_brand.DEST,
+        "copied": dict(sync_brand.COPY),
+        "files": files,
+        "omitted": omitted,
+    }
+    (tmp / sync_brand.LOCK).write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    return tmp
+
+
+def test_hashes_match_the_dh_shared_lock() -> None:
+    """The brand lock uses sync-shared.mjs's sha256: the committed dh lock still verifies."""
+    lock = json.loads((ROOT / ".dh-shared.json").read_text(encoding="utf-8"))
+    helpers = {"manifest.json", "sync-shared.mjs"}
+    core = {**lock["omitted"], **{key: value for key, value in lock["files"].items() if key not in helpers}}
+    assert sync_brand.set_hash(core) == lock["checksum"]
+    dest = ROOT / lock["dest"]
+    for name, digest in lock["files"].items():
+        assert sync_brand.file_hash(dest / name) == digest, name
+
+
+def test_the_dashboard_copy_matches_its_lock() -> None:
+    assert sync_brand.check(ROOT) == []
+
+
+def test_an_edited_file_is_named(tmp_path: Path) -> None:
+    repo = _tree(tmp_path)
+    target = repo / sync_brand.DEST / "icon.svg"
+    target.write_bytes(b"<edited>\n")
+    assert sync_brand.check(repo) == [
+        "src/argus_iris/ui/brand/icon.svg was edited locally (re-copy with make brand-sync)"
+    ]
+    out = subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "sync_brand.py"), "--check", str(repo)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 1
+    assert out.stderr == "DRIFT: src/argus_iris/ui/brand/icon.svg was edited locally (re-copy with make brand-sync)\n"
+    assert out.stdout == ""
+
+
+def test_an_added_file_is_named(tmp_path: Path) -> None:
+    repo = _tree(tmp_path)
+    (repo / sync_brand.DEST / "extra.svg").write_bytes(b"<extra>\n")
+    assert sync_brand.check(repo) == [
+        "src/argus_iris/ui/brand/extra.svg was added (regenerate .brand.json with make brand-sync)"
+    ]
+
+
+def test_a_removed_file_is_named(tmp_path: Path) -> None:
+    repo = _tree(tmp_path)
+    (repo / sync_brand.DEST / "favicon.ico").unlink()
+    assert sync_brand.check(repo) == ["src/argus_iris/ui/brand/favicon.ico is missing (re-copy with make brand-sync)"]
+
+
+def test_a_hand_edited_checksum_is_named(tmp_path: Path) -> None:
+    repo = _tree(tmp_path)
+    lock_path = repo / sync_brand.LOCK
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock["checksum"] = "0" * 64
+    lock_path.write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    assert sync_brand.check(repo) == [
+        ".brand.json checksum does not match its file list (regenerate it with make brand-sync)"
+    ]
+
+
+def test_adding_a_file_only_in_the_lock_is_named(tmp_path: Path) -> None:
+    repo = _tree(tmp_path)
+    lock_path = repo / sync_brand.LOCK
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    lock["files"]["extra.svg"] = "cd" * 32
+    lock["checksum"] = sync_brand.set_hash({**lock["omitted"], **lock["files"]})
+    lock_path.write_text(json.dumps(lock) + "\n", encoding="utf-8")
+    assert any("extra.svg" in item for item in sync_brand.check(repo))
+
+
+def test_sync_copies_the_map_and_records_the_commit(tmp_path: Path) -> None:
+    cortex = tmp_path / "cortex"
+    source = cortex / sync_brand.SOURCE_PATH
+    for dest_rel, src_rel in sync_brand.COPY.items():
+        path = source / src_rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"<{dest_rel}>\n".encode())
+    omitted = source / "argus-iris-mono.svg"
+    omitted.write_bytes(b"<mono>\n")
+    (source / "favicon" / "icon-192.png").write_bytes(b"<192>\n")
+    subprocess.run(["git", "init", "-q"], cwd=cortex, check=True)
+    subprocess.run(["git", "add", "brand"], cwd=cortex, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=brand-test@example.com",
+            "-c",
+            "user.name=brand-test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "brand",
+        ],
+        cwd=cortex,
+        check=True,
+    )
+    repo = tmp_path / "iris"
+    repo.mkdir()
+    sync_brand.sync(cortex, repo)
+    assert sync_brand.check(repo) == []
+    lock = json.loads((repo / sync_brand.LOCK).read_text(encoding="utf-8"))
+    commit = subprocess.run(["git", "-C", str(cortex), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+    assert lock["source"]["commit"] == commit.stdout.strip()
+    assert lock["version"] == lock["source"]["commit"]
+    assert set(lock["omitted"]) == {"argus-iris-mono.svg", "favicon/icon-192.png"}
+    assert not (repo / sync_brand.DEST / "argus-iris-mono.svg").exists()
+    # A file the map does not list is removed rather than locked.
+    (repo / sync_brand.DEST / "notes.txt").write_text("local\n", encoding="utf-8")
+    sync_brand.sync(cortex, repo)
+    assert not (repo / sync_brand.DEST / "notes.txt").exists()
+    assert sync_brand.check(repo) == []

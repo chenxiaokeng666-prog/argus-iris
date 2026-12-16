@@ -258,7 +258,9 @@ class Agent:
                 f"{s.broker_url}/nodes", json=body, headers={"Authorization": f"Bearer {s.token}"}, timeout=10.0
             )
         except httpx.HTTPError as exc:
-            log.warning("announce_failed", broker=s.broker_url, error=str(exc))
+            log.warning(
+                "announce_failed", broker=s.broker_url, error=f"{type(exc).__name__}: {exc}"
+            )  # a timeout has no text
             return False
         if resp.status_code >= 400:
             log.warning("announce_refused", broker=s.broker_url, status=resp.status_code, detail=resp.text[:200])

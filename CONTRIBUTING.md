@@ -12,7 +12,7 @@ Bug reports, ideas and pull requests are all welcome. If you are unsure about so
 
 ## Development
 
-You need Python 3.11+, [uv](https://docs.astral.sh/uv/) and make.
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and make.
 
 ```bash
 git clone https://github.com/smk762/argus-iris && cd argus-iris
@@ -24,6 +24,12 @@ make format    # fix what lint can fix
 
 Run one test with `uv run --no-sync pytest tests/test_x.py::test_name -q`. Tests need no GPU and no Docker.
 
+`make ui-properties` lets [Bombadil](https://github.com/antithesishq/bombadil) click, type and sign in at random across
+the dashboard for a minute per broker mode, checking its properties ([tests/bombadil/dashboard.spec.ts](tests/bombadil/dashboard.spec.ts))
+in every state: one tab selected, badges that match their rows, no write button a broker would refuse, tokens never
+shown. It needs Node and Chrome or Chromium (`CHROME=/path/to/chrome` if it is not on PATH). The broker it runs is
+seeded with fake GPUs and services ([serve.py](tests/bombadil/serve.py)), so nothing leaves your machine.
+
 To try a change on a real GPU, run the broker and agent from your checkout as in the README's quickstart, using
 `uv run --no-sync argus-iris agent` and `uv run --no-sync argus-iris serve -c iris.yaml`. Alternatively, run
 `docker compose build` and set `IRIS_TAG` to the image it builds.
@@ -31,7 +37,7 @@ To try a change on a real GPU, run the broker and agent from your checkout as in
 Read [DESIGN.md](DESIGN.md) before changing admission, eviction or the residency policy. The decisions behind its rules
 are in [docs/adr/](docs/adr/README.md), and the rules a test enforces are in [INVARIANTS.md](INVARIANTS.md). The
 dashboard in `src/argus_iris/ui/` is plain HTML and ES modules with no build step. Don't edit `ui/brand/` or
-`ui/vendor/`: they are copied from elsewhere.
+`ui/vendor/`: they are copied from elsewhere. Refresh brand with `make brand-sync CORTEX=../argus-cortex`.
 
 ## Pull requests
 

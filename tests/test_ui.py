@@ -18,7 +18,9 @@ CONFIG = {"nodes": {"rtx3090": {"agent_url": "http://rtx3090:9110"}}}
 def test_dashboard_is_served() -> None:
     with TestClient(create_app(broker=Broker(BrokerConfig.model_validate(CONFIG)), poll=False)) as client:
         r = client.get("/", follow_redirects=False)
-        assert r.status_code == 307 and r.headers["location"] == "/ui/"
+        # Relative, so it stays under a proxy's path prefix (#156); from / it is still /ui/.
+        assert r.status_code == 307 and r.headers["location"] == "ui/"
+        assert client.get("/").url.path == "/ui/"
         page = client.get("/ui/")
         assert page.status_code == 200 and "text/html" in page.headers["content-type"]
         # Everything the page references is packaged.
@@ -27,6 +29,7 @@ def test_dashboard_is_served() -> None:
             "app.css",
             "manage.js",
             "manage.css",
+            "pair.js",
             "vendor/dh/dh-tokens.css",
             "vendor/dh/dh-theme.js",
             "brand/icon.svg",
@@ -199,7 +202,6 @@ def test_connect_snippets_keep_the_brokers_path_prefix(page: str, broker: str) -
         ]
     )
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
-    env, services, agent = json.loads(res.stdout)
+    env, services = json.loads(res.stdout)
     assert "node: gpu7," in services  # the iris.yaml example names this broker's first node
     assert f"ARGUS_GPU_BROKER_URL={broker}" in env.splitlines()
-    assert f"IRIS_BROKER_URL={broker}" in agent.splitlines()

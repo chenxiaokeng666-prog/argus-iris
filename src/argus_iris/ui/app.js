@@ -3,7 +3,7 @@
 // re-read when a node changes (debounced) and every 20 s. The broker decides; this page only shows, and asks for a
 // warm, an evict or a forget.
 
-import { askToken, authedFetch, getToken, onTokenChange, setBrokerToken } from "./token.js";
+import { askToken, authedFetch, hasToken, onTokenChange, setBrokerToken, setProxied } from "./token.js";
 
 const api = (path) => new URL(`../${path}`, location.href);
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -600,7 +600,7 @@ const lastResult = new Map(); // action key -> result element (kept across re-re
 const warmSummary = (b) => (b.up ? "" : "still down: ")
   + (b.detail ?? [b.started_container && "container started", b.warmed && "warmed", `up after ${b.waited_s.toFixed(1)}s`].filter(Boolean).join(", "));
 async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary }) {
-  if (!getToken() && !(await askToken())) return null; // the token dialog was cancelled
+  if (!hasToken() && !(await askToken())) return null; // the token dialog was cancelled
   const label = btn.textContent;
   btn.disabled = true;
   btn.setAttribute("aria-busy", "true");
@@ -646,10 +646,10 @@ async function forget(path, key, btn, cell, title, body) {
 // ---------- token ----------
 // A broker with no caller token refuses every write: say so once and hide the buttons (CSS, body[data-writes]).
 $("#token-btn").addEventListener("click", () => askToken());
-onTokenChange(({ token, broker }) => {
+onTokenChange(({ token, broker, proxied }) => {
   document.body.dataset.writes = broker === false ? "off" : "on";
   $("#readonly").hidden = broker !== false;
-  $("#token-btn").hidden = broker === false;
+  $("#token-btn").hidden = broker === false || proxied; // behind a proxy that adds the token there is none to type
   $("#token-btn").textContent = token ? "Broker token ✓" : "Broker token";
   $("#token-state").textContent = token ? "set for this tab" : "not set";
 });
@@ -760,12 +760,6 @@ function renderSnippets() {
     `  - { id: comfyui, node: ${node}, adapter: comfyui, base_url: "http://127.0.0.1:8188", container: comfyui }`,
     `  - { id: ollama, node: ${node}, adapter: ollama, base_url: "http://127.0.0.1:11434" }`,
   ].join("\n");
-  $("#snippet-agent").textContent = [
-    "IRIS_AGENT_NODE=<a short name for this GPU, e.g. gtx1070>",
-    "IRIS_AGENT_TOKEN=<the broker's IRIS_AGENT_TOKEN>",
-    `IRIS_BROKER_URL=${broker}`,
-    "IRIS_AGENT_MANAGE_LABEL=1   # optional: allow containers labelled argus.iris.manage=true",
-  ].join("\n");
 }
 renderSnippets();
 
@@ -792,8 +786,9 @@ window.addEventListener("resize", () => { for (const b of document.querySelector
 
 // The browser retries a dropped stream by itself, but gives up for good (CLOSED) on an answer that is not an event
 // stream, such as a proxy's 502 while the broker restarts: then open a new one, backing off up to 30 s.
+let stream = null;
 function connectEvents(setLive, handlers, delay = 1000) {
-  const es = new EventSource(api("events"));
+  const es = stream = new EventSource(api("events"));
   for (const [name, fn] of Object.entries(handlers)) es.addEventListener(name, fn);
   es.addEventListener("open", () => { delay = 1000; });
   es.addEventListener("error", () => {
@@ -804,12 +799,19 @@ function connectEvents(setLive, handlers, delay = 1000) {
   });
 }
 
+// A page the browser keeps for Back (the back/forward cache) comes back as it was left: a token cleared since still
+// shows its views (Manage's entries), and its stream would keep holding one of the six connections a browser opens to
+// a host. Close the stream on the way out, and load the page fresh when it comes back. Both found by Bombadil (#110).
+window.addEventListener("pagehide", () => stream?.close());
+window.addEventListener("pageshow", (e) => { if (e.persisted) location.reload(); });
+
 async function boot() {
   try {
     const [h, c] = await Promise.all([fetch(api("health")).then((r) => r.json()), fetch(api("config")).then((r) => r.json())]);
     config = c;
     order.push(...Object.keys(c.nodes));
     $("#version").textContent = `v${h.version}`;
+    setProxied(h.ingress);
     setBrokerToken(h.caller_token);
     setBrokerToken(h.operator_token, "operator");
     renderSnippets();

@@ -52,7 +52,49 @@ whatever the files say, the manual warm and evict routes answer 403, and `/healt
 enforced rules act through the services' own APIs (Ollama `keep_alive`, argus-http evict and warm), not through the
 agent token. [deploy/broker.staging.compose.yaml](../deploy/broker.staging.compose.yaml) runs one on `:8121`.
 
-### Octopus Deploy
+`IRIS_INGRESS=1` is for a broker served through a proxy that authenticates the user and adds the bearer tokens
+itself, which is what the Home Assistant add-on does (ADR-0017). A browser write whose origin is the host it was sent
+to then passes the write guard under any host name, and the dashboard asks for no token. It grants nothing: every
+write route still needs its token, so the proxy must add it. Leave it unset everywhere else. The dashboard works under
+a path prefix either way; point the proxy at `/ui/`, with the trailing slash.
+
+`IRIS_ZEROCONF=1` advertises the broker on the LAN over zeroconf (mDNS), as `_argus-iris._tcp` at its port, so a
+client such as the Home Assistant integration can offer it without a typed URL (ADR-0018). It is off by default, and
+does nothing while the broker listens on a loopback address. The TXT records are the package `version`, the
+`read_surface_version` and the instance `name`: never a token. The name is the host name unless `IRIS_ZEROCONF_NAME`
+is set. Listening on `0.0.0.0`, the broker advertises the one address its default route uses, not every Docker
+bridge; listen on a specific address to advertise that one instead. In a container it needs the host's network
+(`network_mode: host`, as the standalone compose file has): on a bridge network the multicast never leaves Docker.
+It needs the `zeroconf` package, which the image has and `pip install 'argus-iris[zeroconf]'` adds. Without it, or
+when advertising fails, the broker logs `zeroconf_not_advertised` with the reason and runs as before.
+
+### Deploying a fleet by hand
+
+A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scripts/) read plain environment variables,
+so they run the same from a shell as from Octopus. On the broker host, from a checkout of the release you deploy:
+
+```bash
+export IRIS_ENV=production IRIS_TAG=0.4.0 HOST_IP=<the LAN address services bind to>
+# Writes /srv/argus-iris/production/{iris,policy}.yaml.next and checks them with the release's own image.
+IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E .octopus/scripts/render-config.sh
+# Swaps the files in and restarts the broker only when something changed.
+sudo -E .octopus/scripts/deploy-broker.sh
+```
+
+`render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
+`deploy-broker.sh`. Tokens can be exported with the rest: `deploy-broker.sh` writes the ones it is given to
+`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Run without any,
+it leaves that file as it is. On each GPU host:
+
+```bash
+IRIS_TAG=0.4.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
+  IRIS_AGENT_TOKEN=<agent token> .octopus/scripts/deploy-agent.sh
+```
+
+It replaces the running agent and waits until it reports that version. `IRIS_ENV=staging` runs the report-only
+broker on `:8121` instead.
+
+### Octopus Deploy (optional)
 
 [.octopus/](../.octopus/README.md) deploys the broker and the agents through Octopus Deploy: a report-only staging
 broker first, then production, with the image pinned per release and runbooks for evict, warm, restart and health.
@@ -89,6 +131,34 @@ announcements get a 409 and the node stays lapsed until it is forgotten (ADR-001
 announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the caller token
 (`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
+
+### Pairing a GPU machine
+
+The dashboard's **Connect** tab has one command under **Add a GPU host** ([ADR-0019](adr/0019-the-operator-pairs-an-agent-with-one-command.md)).
+Run it on the GPU machine: it starts the agent in Docker with this broker's address, a node name and the agent token,
+and the node appears on the GPUs tab within a minute.
+
+- **The agent token** goes into the command only when you press the button for it, which needs the operator token. A
+  broker that generates its tokens (`IRIS_GENERATE_CALLER_TOKEN=1`) makes the agent token at that moment and keeps it in
+  `<state_dir>/agent-token`, mode 600. An agent token you set yourself (`IRIS_AGENT_TOKEN`) is never shown: paste it in.
+- **The broker must be reachable from the GPU machine.** A standalone broker listens on `127.0.0.1`. Put
+  `IRIS_BIND=0.0.0.0` in the `.env` file beside `compose.yaml` and run `docker compose up -d`. A single LAN address does
+  not work there: `iris.yaml` reaches the local agent at `127.0.0.1`. This opens the broker (8120) and the local agent
+  (9110) to your network. Anyone there can read both; changing anything still needs a token. The Home Assistant
+  add-on's port 8120 is closed until you set it under the add-on's **Configuration → Network**.
+- **The GPU machine's port 9110 must be reachable from the broker.** The broker polls the agent there.
+
+If the node does not show up, run `docker logs iris-agent` on the GPU machine. The agent tries again every minute:
+
+| It says | Do this |
+|---|---|
+| `announce_failed` | It cannot reach the broker: check the address, the broker's bind and the firewall. |
+| `announce_refused`, 401 | The token is not this broker's agent token. Copy the command again. |
+| `announce_refused`, 403 | The broker has no agent token. Press the button on the Connect tab, or set `IRIS_AGENT_TOKEN`. |
+| `announce_refused`, 409 | Another agent holds that node name. Use another name, or forget the old node (ADR-0012). |
+| Nothing, but the node is unreachable | The broker cannot open port 9110 on the GPU machine. |
+
+To run the command again, remove the old container first: `docker rm -f iris-agent`.
 
 ### Adding services and nodes without editing the config
 
@@ -174,7 +244,7 @@ sudo install -m 0640 -g 8120 /dev/null /etc/argus/iris/broker.env   # then add N
 
 The file must be root-owned, group `argus` (gid 8120), mode 640, or the broker ignores it (and logs why). The broker
 copies the tokens in at start, so restart it after editing the file. A host without the directory still starts, with
-every token route closed. Octopus writes the file itself ([.octopus/README.md](../.octopus/README.md)). The staging
+every token route closed. `deploy-broker.sh` can write it for you ([Deploying a fleet by hand](#deploying-a-fleet-by-hand)), and does under Octopus. The staging
 broker reads no file.
 
 A standalone broker can make its caller token itself ([ADR-0014](adr/0014-a-standalone-broker-generates-its-own-caller-token.md)).
@@ -223,7 +293,7 @@ under `crowded_out`.
 It updates live from `/events`. **Services** (`/ui/#services`) lists every service with where it came from, how iris
 reaches it and whether its agent will start it, each registered tenant with where its residents landed (or why not),
 and every node, with Forget for registrations and announced nodes. **Connect** (`/ui/#connect`) has the settings to copy
-for a new service or GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
+for a new service, and the command that pairs a new GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
 token". It is kept in that tab's session storage only.
 
 

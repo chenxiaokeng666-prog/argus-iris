@@ -4,6 +4,64 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- One command pairs a GPU machine with the broker (#158, ADR-0019). The dashboard's **Connect → Add a GPU host** fills in
+  the broker's address and a free node name, and the agent it starts announces itself. The agent token goes in only
+  when asked for, with the operator token (`POST /operator/pairing`): a broker that generates its tokens makes one then
+  (`<state_dir>/agent-token`), and one set by hand is never shown. The page says what to open when the broker listens on
+  loopback only or is the Home Assistant add-on.
+- `IRIS_ZEROCONF=1` (#157, ADR-0018) advertises the broker on the LAN as `_argus-iris._tcp`, so the Home Assistant
+  integration can find it without a typed URL. Off by default, never on a loopback address, and the TXT records
+  (`version`, `read_surface_version`, `name`) never carry a token. `zeroconf` is the new `[zeroconf]` extra, which the
+  image includes.
+- `IRIS_INGRESS=1` (#156, ADR-0017), for a broker served through a proxy that adds the bearer tokens itself: the Home
+  Assistant add-on's ingress. A browser write whose origin is the host it was sent to passes the write guard under
+  any host name, and the dashboard asks for no token. Off by default, and it grants nothing: every write route still
+  needs its token.
+- A read surface outside clients can rely on (#155, ADR-0016), for the Home Assistant integration (#153) and anything
+  else that reads the broker over HTTP. `/health` carries its version as `wire.read_surface_version` (`1.0`),
+  [docs/read-surface.md](docs/read-surface.md) lists the promised routes, fields and `/events` kinds with the rule for
+  what bumps the version, and `read-surface-schema.json` is its schema, checked in CI.
+- `/events` sends a `ready` event after the replay on connect, with the surface version, `mode` and `report_only`.
+- `GET /auth/caller` says whether a presented bearer token is the caller token (204, 401, or 403 while the broker has
+  none) and changes nothing.
+- [docs/home-assistant.md](docs/home-assistant.md) (#154): GPU sensors, warm and unload from automations and the
+  dashboard in the sidebar, with Home Assistant's own `rest` and `rest_command`. It says where each piece runs: the
+  agent does not run on Home Assistant OS.
+- Property tests for the dashboard (#110): Bombadil clicks, types and signs in at random on a broker seeded with fake
+  GPUs and services (`tests/bombadil/`, `make ui-properties`, CI job `ui-properties`), once per broker mode (tokens
+  set, no tokens, report-only), and checks the dashboard's properties in every state it reaches.
+- The image is published for `linux/arm64` as well as `linux/amd64` (#146), so a Raspberry Pi or an Apple Silicon Mac
+  runs the broker in Docker without emulation. The release checks that the pushed manifest lists both.
+
+### Fixed
+
+- The standalone docs said to set `IRIS_BIND` to the machine's LAN address. The broker then lost its own agent, which
+  `iris.yaml` reaches at `127.0.0.1`. They now say `IRIS_BIND=0.0.0.0`.
+- The agent's `announce_failed` log names the error. A timeout (a firewall, usually) logged nothing after `error=`.
+- `GET /` redirects to the relative `ui/`, so it stays under a reverse proxy's path prefix (#156).
+- Dashboard: Back to a page the browser had kept (the back/forward cache) showed it as it was left, Manage's entries
+  included, even after the tab's operator token was cleared; such a page now loads fresh. The page also closes its
+  event stream when left, so kept pages no longer hold the browser's few connections to the broker. Found by the new
+  Bombadil run (#110).
+- `deploy-broker.sh` writes `IRIS_OPERATOR_TOKEN` to `broker.env` with the other tokens, so a fleet deployed with it
+  gets a working Manage tab (#149). Run with no token at all, it leaves `broker.env` as it is instead of emptying it.
+
+### Removed
+
+- Python 3.11 (#167). 3.12 is the minimum, and the image now runs 3.13. A host that runs the agent or the broker
+  without Docker on 3.11 has to upgrade Python before it upgrades argus-iris.
+
+### Changed
+
+- `ui/brand/` is checked like `vendor/dh/`: CI fails if a file there is added, removed or edited without
+  `make brand-sync`. The copy is argus-cortex `brand/packages/iris`.
+- Octopus Deploy is optional: [docs/operating.md](docs/operating.md#deploying-a-fleet-by-hand) shows the same deploy
+  scripts run by hand.
+
 ## [0.3.0] - 2026-12-13
 
 ### Added

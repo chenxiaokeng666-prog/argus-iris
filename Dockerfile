@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # Base images and uv are pinned by digest, so two builds of one commit install the same things. Bump them on purpose:
-# `docker buildx imagetools inspect python:3.11-slim` (and ghcr.io/astral-sh/uv:<version>) prints the new digest.
-ARG PYTHON_IMAGE=python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+# `docker buildx imagetools inspect python:3.13-slim` (and ghcr.io/astral-sh/uv:<version>) prints the new digest.
+ARG PYTHON_IMAGE=python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.9@sha256:d3b601f0c7b118bc1753febf7c41cc80981df678445e0254284eecf84db79a7d
 FROM ${UV_IMAGE} AS uv
 
@@ -23,7 +23,7 @@ WORKDIR /app
 COPY --from=uv /uv /bin/
 COPY --from=builder /dist /tmp/dist
 RUN wheel=$(ls /tmp/dist/*.whl) \
-    && uv pip install --system --no-cache "${wheel}[server,agent,cli]" \
+    && uv pip install --system --no-cache "${wheel}[server,agent,cli,zeroconf]" \
     && rm -rf /tmp/dist
 # Inside the container only: compose decides where the port is published (HOST_IP, 127.0.0.1 by default).
 ENV IRIS_HOST=0.0.0.0 IRIS_AGENT_HOST=0.0.0.0
