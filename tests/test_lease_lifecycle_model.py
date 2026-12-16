@@ -7,8 +7,8 @@ tests walk the known paths one by one; this checks that no order of them breaks 
 "Admission"):
 
 - a retried ``request_id`` is answered with the lease it already made, for as long as the book keeps that lease
-- an ended lease stays ended, in the same state, until it is forgotten ``RETAIN_S`` later; only ``resume`` brings its
-  id back, and never for a lease that was reclaimed for stalling
+- an ended lease stays ended, in the same state, until it is forgotten ``RETAIN_S`` later; only its own tenant's
+  ``resume`` brings its id back, including after it was forgotten, and never for a lease reclaimed for stalling
 - a granted lease expires exactly when its heartbeats stop for ``ttl_s`` (sooner before the first one); a queued one
   is dropped when nobody polls it, refused when its deadline passes, and never granted before ``not_before``
 - with ``admission: enforce`` and a known ledger, the leases admission granted on a node never need more than the
@@ -308,7 +308,7 @@ class LeaseLifecycle(RuleBasedStateMachine):
         k = self.known.get(lease_id) or self.gone[lease_id]
         tenant = k.tenant if as_owner else next(t for t in TENANTS if t != k.tenant)
         ask = k.ask | {"tenant": tenant, "resume": lease_id, "not_before": None, "deadline": None, "wait_s": 0.0}
-        if lease_id in self.known and not as_owner:
+        if not as_owner:
             with pytest.raises(LeaseConflict):  # another tenant's lease is neither re-attached nor replaced
                 self.book.request(LeaseRequest(**ask))
             self.after(Step("conflict"))
