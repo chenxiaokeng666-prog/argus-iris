@@ -118,7 +118,7 @@ uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy polic
 | **Home Assistant OS** | yes, on any machine Home Assistant reaches; [use iris from Home Assistant](https://github.com/smk762/argus-iris/blob/dev/docs/home-assistant.md) | no: Home Assistant OS ships no NVIDIA driver, so the agent runs on the GPU machine |
 | AMD, Intel or Apple GPUs | | not supported: the agent reads NVML (NVIDIA's management library) |
 
-The image is `linux/amd64` and, from the release after 0.3.0, `linux/arm64`. On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
+The image is `linux/amd64` and, from 0.4.0, `linux/arm64`. On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
 
 ## More GPUs and more hosts
 
