@@ -6,8 +6,21 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- **Breaking, security:** `DELETE /nodes/{name}` (forget an announced node) needs the operator token,
+  `IRIS_OPERATOR_TOKEN`, not the caller token every service holds (ADR-0020). Forgetting frees the name for another
+  address, and the node's services and their tenants' admin tokens go with it, so ADR-0012 meant it to be an operator's
+  step. It answers 403 while the broker has no operator token. The dashboard asks for that token on a node's Forget.
+  A proxy that adds the tokens (`IRIS_INGRESS`, the Home Assistant add-on) must send the operator token for this route
+  too, not only under `/operator`: until it does, Forget on a node answers 401 there.
 - Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was 0.19). Cortex's lease clients since 0.20 send the broker token over plain
   `http://` only to loopback or a host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+
+### Fixed
+
+- The Octopus render step (`.octopus/scripts/render-config.sh`) wrote the config `root:root`, mode 640, which the image's
+  user (uid 8120, non-root since 0.3.0) cannot read: the step's own `check` failed with `Permission denied:
+  '/cfg/iris.yaml.next'`, so no broker upgraded from 0.2.x through Octopus. The deploy directory and its config and
+  policy files, `.next` and live, are now group `IRIS_SECRETS_GID` (8120), like `broker.env`.
 
 ## [0.4.0] - 2026-12-16
 
