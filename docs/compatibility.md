@@ -46,15 +46,19 @@ names one node and one GPU, so a two-card host that announces itself runs two ag
 
 The agent uses the Docker socket for two things. It reads container names, so that a GPU process is shown as the
 container it belongs to. It also starts and stops containers, but only those on its `IRIS_AGENT_CONTAINERS`
-allowlist, and only with `IRIS_AGENT_TOKEN` set. Without the socket the agent still samples the GPU. `/health` then
-shows a `docker_error`, and GPU processes appear by PID.
+allowlist, and only with `IRIS_AGENT_TOKEN` set. The socket itself is host-root-equivalent: anyone who can use it
+can create a privileged container or mount the host filesystem. The allowlist limits only the requests this agent
+makes. The allowlist is not a security boundary. Treat the agent as root on that machine. A proxy that allows only
+listing, starting and stopping containers, or rootless Podman, is the tighter boundary. Without the socket the
+agent still samples the GPU. `/health` then shows a `docker_error`, and GPU processes appear by PID.
 
 - **A service outside Docker** (an Ollama installed natively, a systemd unit) is fully readable through its adapter:
   Ollama's loaded models and ComfyUI's state come from their own APIs, and `container` is simply left out. iris can
   still evict through the API, but cannot start or stop the service. Any other GPU process with no container shows up
   as a `process` resident named `pid-<pid>`.
 - **Podman** is not tested. The agent recognises Podman's cgroup paths (`libpod-<id>.scope`), and Podman serves a
-  Docker-compatible API: point `IRIS_AGENT_DOCKER_SOCKET` at it (for rootful Podman, `/run/podman/podman.sock`).
+  Docker-compatible API: point `IRIS_AGENT_DOCKER_SOCKET` at it. A rootful socket (`/run/podman/podman.sock`) is
+  host-root-equivalent, the same as Docker's. Rootless Podman is the narrower choice.
 
 ## Workloads without their own adapter
 
@@ -110,7 +114,9 @@ curl -s -X POST localhost:8120/leases/$LEASE/release -H "$H"
 
 - **When it doesn't fit:** with `admission: enforce`, a lease that does not fit comes back `queued`, with a
   `position`. Poll `GET /leases/{id}` until it says `granted`, and heartbeat meanwhile. "Busy" is never an HTTP error.
-- **Where to run:** `device` is the NVML index on the granted `node`. Pass it to `CUDA_VISIBLE_DEVICES`.
+- **Where to run:** `device` is the NVML index on the granted `node`. Pass it to `CUDA_VISIBLE_DEVICES` and set
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID` in the same environment. CUDA's default order is not NVML's PCI order, so without
+  that the process can land on a different card than the lease.
 - **Asking for a service:** to ask for room in a service rather than in your own process, set `target` to the
   service's id, or to `ollama:<model>` for an Ollama model. The grant's `base_url` then says which service to call.
 - **The full schema:** the request and reply models are `LeaseRequest`, `LeaseStatus` and `Heartbeat` in argus-cortex's
