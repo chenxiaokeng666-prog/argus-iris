@@ -47,8 +47,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   Another tenant's resume of that id was granted as a new lease under the old id. After a restart an unknown id still
   re-attaches, as DESIGN.md says.
 - **Security:** the operator probe (ADR-0015) reads at most a capped body and stops when the reply keeps coming, so an
-  address that never ends its response no longer hangs it or fills memory. Its firewall hints no longer paste the
-  caller-supplied `source` unquoted into the shell and PowerShell commands they suggest.
+  address that never ends its response no longer hangs it or fills memory. Its firewall hints put the caller-supplied
+  `source` into the shell and PowerShell commands they suggest only when it is a valid IP address or CIDR range, and
+  show a placeholder otherwise.
 - Docs: the agent's Docker socket is root-equivalent whatever the allowlist says, `CUDA_VISIBLE_DEVICES` from an NVML
   index needs `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and the Home Assistant guide sends the caller token only over TLS or a
   trusted link.
