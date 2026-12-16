@@ -32,7 +32,7 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # Dest path under ui/brand -> path under brand/packages/iris. Alphabetical by dest name.
 COPY: dict[str, str] = {
@@ -89,10 +89,27 @@ def walk(root: Path) -> list[tuple[str, Path]]:
 def _placed(base: Path, rel: str) -> Path | None:
     if not isinstance(rel, str) or not rel or rel.startswith(("/", "\\")):
         return None
+    # PureWindowsPath catches drive-relative names ("C:evil.txt") on every host. pathlib's own Path
+    # treats those as ordinary relative names on Linux, and joining them would still leave `base`.
+    windows = PureWindowsPath(rel)
     path = Path(rel)
-    if path.is_absolute() or ".." in path.parts:
+    if (
+        path.is_absolute()
+        or windows.is_absolute()
+        or ".." in path.parts
+        or ".." in windows.parts
+        or windows.drive
+        or windows.anchor
+        or path.drive
+        or path.anchor
+    ):
         return None
-    return base / path
+    candidate = base / path
+    try:
+        candidate.resolve().relative_to(base.resolve())
+    except ValueError:
+        return None
+    return candidate
 
 
 def _mapping(lock: dict, key: str) -> dict | None:
