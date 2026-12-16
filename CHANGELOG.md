@@ -4,6 +4,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 ### Added
 
 - A release tag now creates its GitHub Release, with the version's CHANGELOG section as notes and the wheel and
@@ -41,6 +43,15 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   Docker socket prevents actions: it does not (the missing `IRIS_AGENT_TOKEN` does).
 - `deploy-broker.sh` given only some of the tokens keeps the others in `broker.env` instead of dropping them. Removing a
   token now means deleting its line.
+- **Security:** a lease the book forgot can be resumed only by the tenant that held it, for as long as the broker runs.
+  Another tenant's resume of that id was granted as a new lease under the old id. After a restart an unknown id still
+  re-attaches, as DESIGN.md says.
+- **Security:** the operator probe (ADR-0015) reads at most a capped body and stops when the reply keeps coming, so an
+  address that never ends its response no longer hangs it or fills memory. Its firewall hints no longer paste the
+  caller-supplied `source` unquoted into the shell and PowerShell commands they suggest.
+- Docs: the agent's Docker socket is root-equivalent whatever the allowlist says, `CUDA_VISIBLE_DEVICES` from an NVML
+  index needs `CUDA_DEVICE_ORDER=PCI_BUS_ID`, and the Home Assistant guide sends the caller token only over TLS or a
+  trusted link.
 - The Octopus render step (`.octopus/scripts/render-config.sh`) wrote the config `root:root`, mode 640, which the image's
   user (uid 8120, non-root since 0.3.0) cannot read: the step's own `check` failed with `Permission denied:
   '/cfg/iris.yaml.next'`, so no broker upgraded from 0.2.x through Octopus. The deploy directory and its config and
