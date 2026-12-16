@@ -29,6 +29,7 @@ def test_dashboard_is_served() -> None:
             "app.css",
             "manage.js",
             "manage.css",
+            "pair.js",
             "vendor/dh/dh-tokens.css",
             "vendor/dh/dh-theme.js",
             "brand/icon.svg",
@@ -201,10 +202,9 @@ def test_connect_snippets_keep_the_brokers_path_prefix(page: str, broker: str) -
         ]
     )
     res = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
-    env, services, agent = json.loads(res.stdout)
+    env, services = json.loads(res.stdout)
     assert "node: gpu7," in services  # the iris.yaml example names this broker's first node
     assert f"ARGUS_GPU_BROKER_URL={broker}" in env.splitlines()
-    assert f"IRIS_BROKER_URL={broker}" in agent.splitlines()
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's forget")

@@ -1,0 +1,100 @@
+// Connect → "Add a GPU host": one command that starts an agent which announces itself to this broker (ADR-0019).
+// The page fills in what it knows and the person checks it. The address is the one this page was opened at, which is
+// a guess when that is this machine (localhost) or Home Assistant's ingress. The agent token goes in only when asked
+// for, with the operator token; it is kept in this page's memory and nowhere else. The caller and operator tokens are
+// never part of the command.
+
+import { authedFetch, onTokenChange } from "./token.js";
+
+const api = (path) => new URL(`../${path}`, location.href);
+const $ = (sel) => document.querySelector(sel);
+
+const LOOPBACK = /^(localhost|127\.[\d.]+|\[::1\])$/;
+
+/** This broker's address as another machine would use it, or "" when the page's own address cannot say. */
+function brokerAddress(href, ingress) {
+  const here = new URL("../", href);
+  if (LOOPBACK.test(here.hostname)) return "";
+  if (ingress) return `http://${here.hostname}:8120`; // the add-on's port, not Home Assistant's
+  return here.origin + here.pathname.replace(/\/+$/, "");
+}
+
+/** The first gpu0, gpu1… no node has. */
+function freeName(taken) {
+  for (let i = 0; ; i++) if (!taken.includes(`gpu${i}`)) return `gpu${i}`;
+}
+
+/** The command, on one line so it pastes into bash, PowerShell and cmd alike. A missing part shows as a capitalised
+ * placeholder. `name` and `broker` must have passed their fields' patterns: nothing else is quoted. */
+function pairCommand({ name, broker, token, version }) {
+  // The agent of this broker's own release; a development build has no image of its own.
+  const tag = /^\d+\.\d+\.\d+$/.test(version) ? version : "latest";
+  return [
+    "docker run -d --name iris-agent --restart unless-stopped",
+    "--user root --gpus all --pid host --cgroupns host -p 9110:9110",
+    "-v /var/run/docker.sock:/var/run/docker.sock -v /sys/fs/cgroup:/sys/fs/cgroup:ro",
+    "-e NVIDIA_DRIVER_CAPABILITIES=utility,compute",
+    `-e IRIS_AGENT_NODE=${name || "NAME-FOR-THIS-GPU"}`,
+    `-e IRIS_AGENT_TOKEN=${token || "PASTE-THE-AGENT-TOKEN"}`,
+    `-e "IRIS_BROKER_URL=${broker || "http://BROKER-ADDRESS:8120"}"`,
+    `ghcr.io/smk762/argus-iris:${tag} argus-iris agent`,
+  ].join(" ");
+}
+
+const form = $("#pair-form");
+const { node: nameField, broker: brokerField } = form.elements;
+const state = { version: "", token: null };
+const typed = new Set(); // fields the person changed: never filled in again
+
+function render() {
+  const valid = (f) => (f.validity.valid ? f.value.trim() : "");
+  $("#snippet-agent").textContent = pairCommand({
+    name: valid(nameField), broker: valid(brokerField).replace(/\/+$/, ""), token: state.token, version: state.version,
+  });
+}
+function suggest(field, value) {
+  if (!typed.has(field)) field.value = value;
+}
+form.addEventListener("input", (e) => { typed.add(e.target); render(); });
+form.addEventListener("submit", (e) => e.preventDefault());
+
+onTokenChange(({ proxied }) => {
+  suggest(brokerField, brokerAddress(location.href, proxied));
+  $("#pair-ingress").hidden = !proxied;
+  $("#pair-loopback").hidden = proxied || !LOOPBACK.test(location.hostname);
+  render();
+}, "operator");
+
+async function refresh() {
+  const read = (path) => fetch(api(path)).then((r) => r.json()).catch(() => null);
+  const [health, registry] = await Promise.all([read("health"), read("registry")]);
+  state.version = health?.version ?? "";
+  if (registry) suggest(nameField, freeName(registry.nodes.map((n) => n.name)));
+  render();
+}
+
+$("#pair-token").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  const say = (text, ok) => Object.assign($("#pair-status"), { textContent: text, className: `result ${ok ? "ok" : "err"}` });
+  btn.disabled = true;
+  try {
+    const res = await authedFetch(api("operator/pairing"), { method: "POST" }, { kind: "operator" });
+    if (!res) return;
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) return say(typeof body.detail === "string" ? body.detail : `${res.status} ${res.statusText}`, false);
+    state.token = body.token;
+    render();
+    if (body.token) say("The agent token is in the command. Treat the command as a secret.", true);
+    else say("This broker's agent token was set by hand, so it is not shown. Put the broker's IRIS_AGENT_TOKEN in place of PASTE-THE-AGENT-TOKEN.", true);
+  } catch (err) {
+    say(String(err), false);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+// Read the node names when the tab is shown: app.js toggles the panel's hidden attribute.
+const panel = $("#panel-connect");
+new MutationObserver(() => { if (!panel.hidden) refresh(); }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+render();
+if (!panel.hidden) refresh();
