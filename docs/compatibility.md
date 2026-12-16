@@ -5,7 +5,7 @@ client. The [README](../README.md#platforms) has the short version.
 
 ## Platforms
 
-The **broker** (`argus-iris serve`) is plain Python. It runs anywhere Python 3.11 or Docker runs, and needs no GPU.
+The **broker** (`argus-iris serve`) is plain Python. It runs anywhere Python 3.12 or Docker runs, and needs no GPU.
 The image `ghcr.io/smk762/argus-iris` is built for `linux/amd64` and, from the release after 0.3.0, `linux/arm64`,
 so a Raspberry Pi (64-bit OS) or an Apple Silicon Mac can run the broker in Docker without emulation.
 

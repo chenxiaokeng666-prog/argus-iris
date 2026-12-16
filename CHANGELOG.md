@@ -40,6 +40,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - `deploy-broker.sh` writes `IRIS_OPERATOR_TOKEN` to `broker.env` with the other tokens, so a fleet deployed with it
   gets a working Manage tab (#149). Run with no token at all, it leaves `broker.env` as it is instead of emptying it.
 
+### Removed
+
+- Python 3.11 (#167). 3.12 is the minimum, and the image now runs 3.13. A host that runs the agent or the broker
+  without Docker on 3.11 has to upgrade Python before it upgrades argus-iris.
+
 ### Changed
 
 - `ui/brand/` is checked like `vendor/dh/`: CI fails if a file there is added, removed or edited without

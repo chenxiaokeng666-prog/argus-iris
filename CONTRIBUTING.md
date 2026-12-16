@@ -12,7 +12,7 @@ Bug reports, ideas and pull requests are all welcome. If you are unsure about so
 
 ## Development
 
-You need Python 3.11+, [uv](https://docs.astral.sh/uv/) and make.
+You need Python 3.12+, [uv](https://docs.astral.sh/uv/) and make.
 
 ```bash
 git clone https://github.com/smk762/argus-iris && cd argus-iris
