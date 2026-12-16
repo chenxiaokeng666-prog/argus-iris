@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from argus_cortex.settings import parse_env
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKENS = ("ARGUS_GPU_BROKER_TOKEN", "IRIS_OPERATOR_TOKEN", "IRIS_AGENT_TOKEN", "ARGUS_ADMIN_TOKEN", "RAG_CHAT_API_KEY")
@@ -180,3 +181,14 @@ def test_a_deploy_given_some_tokens_keeps_the_others(deploy) -> None:
     assert not any(secret in calls for secret in ("agent-2", "operator\n", "comfy"))
     # The same run again changes nothing, so the broker is not restarted.
     assert "--force-recreate" not in run(IRIS_AGENT_TOKEN="agent-2")
+
+
+def test_a_rotated_token_replaces_a_line_written_by_hand(deploy) -> None:
+    """The broker takes the last line that sets a name, spaces and all: the old token must not outlive the new one."""
+    run, env_file = deploy
+    run(IRIS_AGENT_TOKEN="old")
+    env_file.write_text("IRIS_AGENT_TOKEN = old\n  export  IRIS_AGENT_TOKEN=older\n IRIS_OPERATOR_TOKEN = operator\n")
+
+    run(IRIS_AGENT_TOKEN="new")
+    assert parse_env(env_file.read_text()) == ({"IRIS_AGENT_TOKEN": "new", "IRIS_OPERATOR_TOKEN": "operator"}, [])
+    assert "old" not in env_file.read_text()

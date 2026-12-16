@@ -14,7 +14,8 @@ caller never supplies a host the broker will send a token to.
 - **Admin token.** Sent with the registration (``X-Argus-Admin-Token``), kept with it (file mode 0600), and used only
   for that tenant's services with ``admin_auth``. The caller token is shared, so anyone holding it can register under
   a tenant's name: a manifest that changes where the tenant's residents are does not inherit the tokens sent with the
-  one before. Such a token goes only to the container of the process that sent it, until that process sends it again.
+  one before. Such a token goes only to the container of the process that sent it, until that process sends it again,
+  and not even there on the host's network, where the new manifest's port could be any process on the host.
 - **Nodes.** An agent with ``IRIS_BROKER_URL`` announces itself, authenticated with the agent token, so it proves it
   already holds the secret the broker would send it. Configured nodes win on name. An announced node not renewed
   within ``registration_ttl_s`` is lapsed: its services get no admin token until its agent announces again. A node
@@ -89,7 +90,7 @@ class Instance:
     token: str | None
     seen_at: datetime
     # The token came with the targets the manifest has now, so any of its residents may get it. False once another
-    # manifest moved them: then only the container this process runs in does.
+    # manifest moved them: then only the container this process runs in does, unless it is on the host's network.
     shared: bool = True
 
 
@@ -108,14 +109,15 @@ class Registration:
     def container_ids(self) -> list[str]:
         return [cid for cid in self.instances if cid]
 
-    def token_for(self, container_id: str | None = None) -> str | None:
+    def token_for(self, container_id: str | None = None, *, host_network: bool = False) -> str | None:
         """The admin token for the service in *container_id*. When a process registered from inside it: that one's
         token, or None if it sent none, never another's. When none did (a resident in a container of its own, or a
-        client that could not tell its container): the token renewed last, of those sent with these targets."""
+        client that could not tell its container): the token renewed last, of those sent with these targets. With
+        *host_network* the manifest's port is any port of the host, so only a token sent with these targets will do."""
         if container_id:
             own = [i for cid, i in self.instances.items() if _same_id(container_id, cid)]
             if own:
-                return next((i.token for i in own if i.token), None)
+                return next((i.token for i in own if i.token and (i.shared or not host_network)), None)
         ranked = sorted(self.instances.values(), key=lambda i: i.seen_at, reverse=True)
         return next((i.token for i in ranked if i.token and i.shared), None)
 
@@ -439,7 +441,8 @@ class Registry:
             entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
             # An announced node whose agent stopped renewing gets no admin token until it announces again.
             send = res.admin_auth and not self.node_lapsed(svc.node)
-            svc.with_token(reg.token_for(entry.id if entry else None) if send else None)
+            token = reg.token_for(entry.id, host_network=entry.host_network) if entry else reg.token_for()
+            svc.with_token(token if send else None)
         self.services, self.placements = services, placements
         self.config.services[:] = [*self.configured, *services]
         if changed:

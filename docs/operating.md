@@ -110,8 +110,8 @@ startup (`POST /tenants`) and renews it every five minutes. Older clients regist
 published port (the resident's `port` picks one when it publishes several). The caller's own host is never used. A
 resident with `admin_auth` is called with the admin token the client sent (`X-Argus-Admin-Token`, from its
 `ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. When a tenant registers
-a manifest with different residents, tokens sent with the earlier one go only to the containers that sent them, until
-each registers again. `iris.yaml` entries win:
+a manifest with different residents, tokens sent with the earlier one go only to the containers that sent them (and not
+to one on the host's network), until each registers again. `iris.yaml` entries win:
 a resident whose container a configured service already reads is left to it. `GET /services` lists every service with
 its origin, and `GET /registry` shows each tenant's residents and where they landed or why not (the dashboard's
 Services view).

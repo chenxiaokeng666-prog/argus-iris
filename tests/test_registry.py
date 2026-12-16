@@ -463,6 +463,27 @@ def test_a_changed_manifest_does_not_inherit_the_tokens_sent_before(
     assert _sent(reg) == {"argus-echo-xtts": None if claimed else "echo-admin"}
 
 
+def test_a_changed_manifest_cannot_move_a_host_network_containers_token_to_another_port() -> None:
+    """On the host's network the manifest's port is any process on the host, not only the sender's container."""
+
+    def at(port: int) -> TenantManifest:
+        resident = {"name": "xtts", "adapter": "argus-http", "container": "argus-echo-xtts", "admin_auth": True}
+        return TenantManifest.model_validate({"tenant": "argus-echo", "residents": [{**resident, "port": port}]})
+
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", id="a" * 64, host_network=True)])
+    reg.register(at(8141), token="echo-admin", container_id="a" * 64)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+    for caller_id in ("a" * 64, "c" * 64, None):
+        reg.register(at(9999), container_id=caller_id)
+        assert _sent(reg) == {"argus-echo-xtts": None}
+        assert reg.services[0].base_url == "http://192.0.2.11:9999"
+
+    reg.register(at(8141), token="echo-admin", container_id="a" * 64)  # the tenant's own renewal restores it
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+
 def test_a_token_sent_with_the_changed_manifest_reaches_its_residents() -> None:
     """The ordinary upgrade: the new release registers its new residents and sends the token along."""
     reg, _ = registry(services=[])

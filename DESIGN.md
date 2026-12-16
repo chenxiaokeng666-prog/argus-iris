@@ -283,7 +283,8 @@ admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-
 services. The caller token is shared and the container id (`X-Argus-Container-Id`) is the caller's word, so neither
 proves who is registering. What holds instead: a token goes only where its own sender's registration pointed it. A
 process that registered from a container gets its own token there or none, and a manifest that changes the tenant's
-residents inherits no token from the one before (an earlier sender's still goes to that sender's own container). So a
+residents inherits no token from the one before (an earlier sender's still goes to that sender's own container, unless
+that is on the host's network, where the manifest's port could be any process on the host). So a
 caller using another tenant's name can disturb that tenant's services, but cannot have its token sent to a container of
 the caller's choosing. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
 registration; its services stay while their containers exist, since iris may have stopped them, and go when the
