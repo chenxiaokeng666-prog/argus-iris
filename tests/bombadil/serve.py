@@ -347,7 +347,7 @@ async def seed(app) -> None:  # noqa: ANN001
                 ok.append(await c.post("/leases", json={"ttl_s": 3600, **body}, headers=caller))
             for r in ok:
                 if r.status_code >= 400:
-                    print(f"seed: {r.request.method} {r.request.url.path} -> {r.status_code} {r.text}", flush=True)
+                    raise RuntimeError(f"seed: {r.request.method} {r.request.url.path} -> {r.status_code} {r.text}")
         finally:
             del os.environ["ARGUS_GPU_BROKER_TOKEN"], os.environ["IRIS_OPERATOR_TOKEN"]
             if token is not None:
