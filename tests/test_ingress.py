@@ -84,6 +84,10 @@ def test_ingress_lets_a_same_host_write_through_and_still_needs_the_token(monkey
         assert c.get(f"{PREFIX}/operator", headers={"Authorization": "Bearer tok"}).status_code == 401
         put = c.put(f"{PREFIX}/operator/nodes/n1", json={"agent_url": "http://n1:9110"}, headers=same_host)
         assert put.status_code == 401
+        # The one route outside /operator whose token is the operator's (ADR-0020): a proxy must not add the caller's.
+        node = f"{PREFIX}/nodes/nope"
+        assert c.delete(node, headers={**same_host, "Authorization": "Bearer tok"}).status_code == 401
+        assert c.delete(node, headers={**same_host, "Authorization": "Bearer op"}).status_code == 404  # no such node
         # Another site is refused before the token is looked at, as without ingress.
         cross = c.post(warm, headers={"Origin": "http://evil.example", "Authorization": "Bearer tok"})
         assert cross.status_code == 403 and "cross-site" in cross.text
