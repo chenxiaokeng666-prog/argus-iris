@@ -158,7 +158,7 @@ a.sum:hover { border-color: var(--dh-highlight); }
 .empty.first-run .btn { display: inline-flex; margin-block-start: .75rem; text-decoration: none; }
 
 /* A broker without a caller token refuses every write: no buttons that can only fail (the notice says why). Forgetting
-   a node takes the operator token instead. */
+   or approving a node takes the operator token instead. */
 body[data-writes="off"] td.actions .btn:not([data-needs="operator"]),
 body:not([data-operator="on"]) td.actions .btn[data-needs="operator"],
 body[data-report-only] .btn[data-act] { display: none; }
