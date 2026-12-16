@@ -37,7 +37,7 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   `residency.py`, `resident_facts.py` (what residency and the actions both read), `actions.py` (warm/evict),
   `registry.py` (self-registration), `directory.py` (service directory), `caller_token.py` (a standalone broker's
   generated caller and operator tokens, ADR-0014), `probe.py` (can the broker reach an address, and what to try;
-  ADR-0015). Operator-added services and nodes live in `registry.py` (ADR-0015).
+  ADR-0015), `advertise.py` (zeroconf, `IRIS_ZEROCONF`, the `[zeroconf]` extra; ADR-0018). Operator-added services and nodes live in `registry.py` (ADR-0015).
 - `server/app.py` — the broker API (`[server]` extra, `argus-iris serve`, :8120).
 - `ui/` — the dashboard at `/ui/`: plain HTML and ES modules, no build step, shipped in the wheel. It is a thin
   client over the broker's routes and never computes what the broker decides. `brand/` (from argus-cortex

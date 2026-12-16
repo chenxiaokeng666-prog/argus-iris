@@ -6,6 +6,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- `IRIS_ZEROCONF=1` (#157, ADR-0018) advertises the broker on the LAN as `_argus-iris._tcp`, so the Home Assistant
+  integration can find it without a typed URL. Off by default, never on a loopback address, and the TXT records
+  (`version`, `read_surface_version`, `name`) never carry a token. `zeroconf` is the new `[zeroconf]` extra, which the
+  image includes.
 - `IRIS_INGRESS=1` (#156, ADR-0017), for a broker served through a proxy that adds the bearer tokens itself: the Home
   Assistant add-on's ingress. A browser write whose origin is the host it was sent to passes the write guard under
   any host name, and the dashboard asks for no token. Off by default, and it grants nothing: every write route still

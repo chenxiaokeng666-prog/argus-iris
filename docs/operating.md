@@ -58,6 +58,16 @@ to then passes the write guard under any host name, and the dashboard asks for n
 write route still needs its token, so the proxy must add it. Leave it unset everywhere else. The dashboard works under
 a path prefix either way; point the proxy at `/ui/`, with the trailing slash.
 
+`IRIS_ZEROCONF=1` advertises the broker on the LAN over zeroconf (mDNS), as `_argus-iris._tcp` at its port, so a
+client such as the Home Assistant integration can offer it without a typed URL (ADR-0018). It is off by default, and
+does nothing while the broker listens on a loopback address. The TXT records are the package `version`, the
+`read_surface_version` and the instance `name`: never a token. The name is the host name unless `IRIS_ZEROCONF_NAME`
+is set. Listening on `0.0.0.0`, the broker advertises the one address its default route uses, not every Docker
+bridge; listen on a specific address to advertise that one instead. In a container it needs the host's network
+(`network_mode: host`, as the standalone compose file has): on a bridge network the multicast never leaves Docker.
+It needs the `zeroconf` package, which the image has and `pip install 'argus-iris[zeroconf]'` adds. Without it, or
+when advertising fails, the broker logs `zeroconf_not_advertised` with the reason and runs as before.
+
 ### Deploying a fleet by hand
 
 A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scripts/) read plain environment variables,
