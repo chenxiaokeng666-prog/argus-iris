@@ -6,6 +6,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- One command pairs a GPU machine with the broker (#158, ADR-0019). The dashboard's **Connect → Add a GPU host** fills in
+  the broker's address and a free node name, and the agent it starts announces itself. The agent token goes in only
+  when asked for, with the operator token (`POST /operator/pairing`): a broker that generates its tokens makes one then
+  (`<state_dir>/agent-token`), and one set by hand is never shown. The page says what to open when the broker listens on
+  loopback only or is the Home Assistant add-on.
 - `IRIS_ZEROCONF=1` (#157, ADR-0018) advertises the broker on the LAN as `_argus-iris._tcp`, so the Home Assistant
   integration can find it without a typed URL. Off by default, never on a loopback address, and the TXT records
   (`version`, `read_surface_version`, `name`) never carry a token. `zeroconf` is the new `[zeroconf]` extra, which the
@@ -32,6 +37,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- The standalone docs said to set `IRIS_BIND` to the machine's LAN address. The broker then lost its own agent, which
+  `iris.yaml` reaches at `127.0.0.1`. They now say `IRIS_BIND=0.0.0.0`.
+- The agent's `announce_failed` log names the error. A timeout (a firewall, usually) logged nothing after `error=`.
 - `GET /` redirects to the relative `ui/`, so it stays under a reverse proxy's path prefix (#156).
 - Dashboard: Back to a page the browser had kept (the back/forward cache) showed it as it was left, Manage's entries
   included, even after the tab's operator token was cleared; such a page now loads fresh. The page also closes its
