@@ -17,6 +17,16 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- **Security:** a tenant registered again with different residents no longer passes the admin tokens it already held to
+  the new ones. Any holder of the shared caller token could register under a tenant's name and have iris send that
+  tenant's token to a container of their choice. A token sent with an earlier manifest now goes only to the container
+  that sent it (not even there on the host's network, where the new manifest could name any port of the host), and a
+  container whose process sent none gets none instead of another instance's.
+- **Security:** the standalone agent listens on 127.0.0.1 whatever `IRIS_BIND` says. It followed the broker onto the LAN,
+  which exposed a root-equivalent service and broke `iris.yaml`'s `agent_url`. The compose file no longer says a `:ro`
+  Docker socket prevents actions: it does not (the missing `IRIS_AGENT_TOKEN` does).
+- `deploy-broker.sh` given only some of the tokens keeps the others in `broker.env` instead of dropping them. Removing a
+  token now means deleting its line.
 - The Octopus render step (`.octopus/scripts/render-config.sh`) wrote the config `root:root`, mode 640, which the image's
   user (uid 8120, non-root since 0.3.0) cannot read: the step's own `check` failed with `Permission denied:
   '/cfg/iris.yaml.next'`, so no broker upgraded from 0.2.x through Octopus. The deploy directory and its config and
