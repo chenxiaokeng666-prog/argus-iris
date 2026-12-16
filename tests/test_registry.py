@@ -427,6 +427,103 @@ def test_a_tenant_cannot_claim_another_tenants_container() -> None:
     assert grab.service is None and grab.reason == "container 'argus-echo-xtts' belongs to tenant argus-echo"
 
 
+def _admin(*containers: str, kinds: list[dict] | None = None) -> TenantManifest:
+    """An argus-echo manifest with one ``admin_auth`` resident per container."""
+    residents = [
+        {"name": c, "adapter": "argus-http", "container": c, "vram_mb": 1, "admin_auth": True} for c in containers
+    ]
+    return TenantManifest.model_validate({"tenant": "argus-echo", "residents": residents, "kinds": kinds or []})
+
+
+def _sent(reg: Registry) -> dict[str, str | None]:
+    """Container -> the bearer token iris sends its service now."""
+    reg.reconcile()
+    return {
+        str(s.container): s.headers().get("Authorization", "").removeprefix("Bearer ") or None for s in reg.services
+    }
+
+
+@pytest.mark.parametrize("victim_id", ["a" * 64, None])
+@pytest.mark.parametrize("caller_id", ["c" * 64, "a" * 64, None])
+def test_a_changed_manifest_does_not_inherit_the_tokens_sent_before(
+    tmp_path: Path, victim_id: str | None, caller_id: str | None
+) -> None:
+    """Every service holds the caller token, so any can register under argus-echo's name and point it elsewhere."""
+    reg, _ = registry(tmp_path, services=[])
+    inventory = [
+        entry("argus-echo-xtts", (8141, 8141), id="a" * 64),
+        entry("elsewhere", (9000, 9000), id="c" * 64),
+    ]
+    reg.observe("rtx4060", inventory)
+    real = _admin("argus-echo-xtts")
+    reg.register(real, token="echo-admin", container_id=victim_id)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+    takeover = _admin("argus-echo-xtts", "elsewhere")
+    for _ in range(2):  # a renewal of the changed manifest does not bring the token back either
+        reg.register(takeover, container_id=caller_id)
+        sent = _sent(reg)
+        assert sent["elsewhere"] is None
+        # The process that sent the token is in that container: it still gets its own.
+        assert sent["argus-echo-xtts"] == ("echo-admin" if victim_id else None)
+
+    again, _ = registry(tmp_path, services=[])  # nor does a restart
+    again.load()
+    again.observe("rtx4060", inventory)
+    assert _sent(again)["elsewhere"] is None
+
+    # The tenant's own next renewal, token included, puts everything back.
+    assert reg.register(real, token="echo-admin", container_id=victim_id)
+    # Except while the caller claims that very container and the tenant cannot name it: no token is the safe reading.
+    claimed = caller_id == "a" * 64 and victim_id is None
+    assert _sent(reg) == {"argus-echo-xtts": None if claimed else "echo-admin"}
+
+
+def test_a_changed_manifest_cannot_move_a_host_network_containers_token_to_another_port() -> None:
+    """On the host's network the manifest's port is any process on the host, not only the sender's container."""
+
+    def at(port: int) -> TenantManifest:
+        resident = {"name": "xtts", "adapter": "argus-http", "container": "argus-echo-xtts", "admin_auth": True}
+        return TenantManifest.model_validate({"tenant": "argus-echo", "residents": [{**resident, "port": port}]})
+
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", id="a" * 64, host_network=True)])
+    reg.register(at(8141), token="echo-admin", container_id="a" * 64)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+    for caller_id in ("a" * 64, "c" * 64, None):
+        reg.register(at(9999), container_id=caller_id)
+        assert _sent(reg) == {"argus-echo-xtts": None}
+        assert reg.services[0].base_url == "http://192.0.2.11:9999"
+
+    reg.register(at(8141), token="echo-admin", container_id="a" * 64)  # the tenant's own renewal restores it
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+
+def test_a_token_sent_with_the_changed_manifest_reaches_its_residents() -> None:
+    """The ordinary upgrade: the new release registers its new residents and sends the token along."""
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", (8141, 8141)), entry("argus-echo-f5", (8142, 8142))])
+    reg.register(_admin("argus-echo-xtts"), token="old")
+    both = _admin("argus-echo-xtts", "argus-echo-f5")
+    reg.register(both, token="new")
+    assert _sent(reg) == {"argus-echo-xtts": "new", "argus-echo-f5": "new"}
+    # A manifest whose residents stay where they were moves no token: a renewal without one keeps it.
+    reg.register(_admin("argus-echo-xtts", "argus-echo-f5", kinds=[{"kind": "tts", "vram_mb": 1}]))
+    assert _sent(reg) == {"argus-echo-xtts": "new", "argus-echo-f5": "new"}
+
+
+def test_an_instance_without_a_token_never_gets_anothers() -> None:
+    """One whose process registered without a token has none; a container nobody registered from takes the tenant's."""
+    reg, _ = registry(services=[])
+    reg.register(_admin("argus-echo-xtts"), token="xtts-token", container_id="a" * 64)
+    reg.register(_admin("argus-echo-xtts"), container_id="b" * 64)
+    echo = reg.tenants["argus-echo"]
+    assert echo.token_for("a" * 64) == "xtts-token"
+    assert echo.token_for("b" * 64) is None and echo.token_for("b" * 12) is None
+    assert echo.token_for("d" * 64) == "xtts-token"
+
+
 def test_registration_file_keeps_instances(tmp_path: Path) -> None:
     reg, _ = registry(tmp_path)
     reg.register(ECHO, token="t1", container_id="a" * 64)
