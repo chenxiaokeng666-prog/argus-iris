@@ -57,6 +57,13 @@ def test_brokers_do_not_override_the_image_user() -> None:
         assert spec["environment"]["IRIS_STATE_DIR"] == "/var/lib/argus-iris"
 
 
+def test_the_staging_broker_publishes_only_on_loopback() -> None:
+    spec = _compose("broker.staging.compose.yaml")["argus-iris-staging"]
+    assert spec["ports"] == ["127.0.0.1:${IRIS_STAGING_PORT:-8121}:8120"]
+    verify = (ROOT / ".octopus" / "scripts" / "verify.sh").read_text()
+    assert 'if [ "$env_name" = staging ]; then url="http://127.0.0.1:$port"' in verify
+
+
 IRIS_IMAGE = "ghcr.io/smk762/argus-iris:"
 SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")  # /var/run is a link to /run
 

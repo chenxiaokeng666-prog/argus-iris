@@ -9,6 +9,8 @@
 #   evict routes closed, ADR-0013), no service tokens (reads are open).
 # - No argus.peer label: production's directory would otherwise list it as a second `iris`.
 # - Its own container name, port and state volume, so it never replaces or shares production's.
+# - Loopback only. Reads are open (no service tokens), so the port is 127.0.0.1 and does not follow HOST_IP.
+#   A LAN or 0.0.0.0 bind would publish the inventory, leases and config.
 #
 # What it does not check: with no service tokens, adapters whose service wants one read as unauthorized here, and
 # Octopus's Verify step looks only at the version, report_only and the agents. Staging catches a bad image, config or
@@ -20,7 +22,7 @@ services:
     command: ["argus-iris", "serve"]
     restart: unless-stopped
     ports:
-      - "${HOST_IP:-127.0.0.1}:${IRIS_STAGING_PORT:-8121}:8120"
+      - "127.0.0.1:${IRIS_STAGING_PORT:-8121}:8120"
     volumes:
       - ${IRIS_CONFIG_FILE:?rendered broker config}:/etc/argus-iris/iris.yaml:ro
       - ${IRIS_POLICY_FILE:?rendered policy}:/etc/argus-iris/policy.yaml:ro
