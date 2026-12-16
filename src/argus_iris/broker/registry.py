@@ -19,7 +19,7 @@ caller never supplies a host the broker will send a token to.
   keeps its agent URL, lapsed or not: an announcement naming another is refused (:class:`NodeConflict`), since that
   node's services, and their admin tokens, would follow it, and the shared agent token does not say the new address
   is the same agent. A host that really moved is forgotten first with ``DELETE /nodes/{name}``, which takes the
-  caller token (ADR-0012).
+  operator token (ADR-0012, ADR-0020).
 
 - **Operator entries.** Services and nodes an operator adds from the dashboard (``/operator`` routes, the operator
   token; ADR-0015) count as configured, after the config file's, which win on id and name. They outrank what tenants
@@ -351,7 +351,7 @@ class Registry:
             self.refused[name] = RefusedAnnouncement(agent_url, now, last.count + 1 if last else 1)
             raise NodeConflict(
                 f"node {name!r} is announced at {was.agent_url}: "
-                f"DELETE /nodes/{name} (caller token) before announcing it elsewhere"
+                f"DELETE /nodes/{name} (operator token) before announcing it elsewhere"
             )
         self.announced[name] = AnnouncedNode(agent_url, gpu, was.announced_at if was else now, now)
         self._apply_nodes()

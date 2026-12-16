@@ -133,7 +133,7 @@ def test_a_node_goes_after_its_services_and_only_through_the_operator_route(env)
     client.put("/operator/nodes/lab", json={"agent_url": "http://192.168.1.20:9110"}, headers=OP)
     client.put("/operator/services/comfy-lab", json=COMFY, headers=OP)
     assert client.delete("/operator/nodes/lab", headers=OP).status_code == 409
-    forget = client.delete("/nodes/lab", headers=CALLER)
+    forget = client.delete("/nodes/lab", headers=OP)
     assert forget.status_code == 409 and "/operator/nodes/lab" in forget.json()["detail"]
     assert client.delete("/operator/services/comfy-lab", headers=OP).json()["removed"] is True
     assert client.delete("/operator/services/comfy-lab", headers=OP).status_code == 404
@@ -285,11 +285,11 @@ def test_an_announced_node_with_operator_services_is_not_forgotten(env):
     broker.reconcile()
     client = client_for(broker)
     client.put("/operator/services/comfy1", json={**COMFY, "node": "gpu1"}, headers=OP)
-    r = client.delete("/nodes/gpu1", headers=CALLER)
+    r = client.delete("/nodes/gpu1", headers=OP)
     assert r.status_code == 409 and "comfy1" in r.json()["detail"]
     assert "gpu1" in broker.config.nodes
     client.delete("/operator/services/comfy1", headers=OP)
-    assert client.delete("/nodes/gpu1", headers=CALLER).json()["forgotten"] is True
+    assert client.delete("/nodes/gpu1", headers=OP).json()["forgotten"] is True
 
 
 async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_announced(env, monkeypatch):
