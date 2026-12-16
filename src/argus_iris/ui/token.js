@@ -2,7 +2,7 @@
 //
 // Two kinds, each entered once per browser tab and kept in that tab's sessionStorage only:
 //   caller   — ARGUS_GPU_BROKER_TOKEN: warm, evict, forget a registration (and the lease routes).
-//   operator — IRIS_OPERATOR_TOKEN: the Manage tab's /operator routes, and forgetting a node. The caller token cannot edit config.
+//   operator — IRIS_OPERATOR_TOKEN: the Manage tab's /operator routes, and forgetting or approving a node. The caller token cannot edit config.
 // Whether the broker has each one comes from /health (`caller_token`, `operator_token`): without it the routes of that
 // kind answer 403, so views hide their actions instead of offering buttons that cannot work.
 

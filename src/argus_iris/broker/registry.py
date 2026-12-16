@@ -24,6 +24,10 @@ caller never supplies a host the broker will send a token to.
   is the same agent. A host that really moved is forgotten first with ``DELETE /nodes/{name}``, which takes the
   operator token (ADR-0012, ADR-0020).
 
+- **Approval.** The agent token is shared and an agent's inventory is its own word, so an announced node gets no admin
+  token until an operator approves it (``POST /operator/nodes/{name}/approve``, ADR-0021). Everything else works before
+  that: polling, placement, leases. The approval holds for the name at that agent URL, until the node is forgotten.
+
 - **Operator entries.** Services and nodes an operator adds from the dashboard (``/operator`` routes, the operator
   token; ADR-0015) count as configured, after the config file's, which win on id and name. They outrank what tenants
   register and agents announce, as the file does. A service's token is a value kept here, never an env var name.
@@ -128,6 +132,7 @@ class AnnouncedNode:
     gpu: int
     announced_at: datetime
     seen_at: datetime
+    approved: bool = False  # an operator let this node's services have their tenants' admin tokens (ADR-0021)
 
 
 @dataclass
@@ -366,11 +371,39 @@ class Registry:
                 f"node {name!r} is announced at {was.agent_url}: "
                 f"DELETE /nodes/{name} (operator token) before announcing it elsewhere"
             )
-        self.announced[name] = AnnouncedNode(agent_url, gpu, was.announced_at if was else now, now)
+        # Only the GPU index can have changed here, so an approval, which is for the URL, stands.
+        approved = was.approved if was else False
+        self.announced[name] = AnnouncedNode(agent_url, gpu, was.announced_at if was else now, now, approved)
         self._apply_nodes()
-        log.info("node_announced", node=name, agent_url=agent_url, gpu=gpu, was=was.agent_url if was else None)
+        log.info("node_announced", node=name, agent_url=agent_url, gpu=gpu, approved=approved)
         self.save()
         return "changed" if was else "added"
+
+    def approve_node(self, name: str, agent_url: str) -> bool:
+        """An operator lets announced node *name* have its tenants' admin tokens (ADR-0021). False when it already
+        could. *agent_url* is the address the operator saw: :class:`OperatorConflict` when the node is at another by
+        now (forgotten and announced again meanwhile), or is not an announced one. KeyError for an unknown node."""
+        if name in self.configured_nodes:
+            raise OperatorConflict(f"node {name!r} was not announced: it needs no approval")
+        node = self.announced[name]
+        if node.agent_url != _agent_url(agent_url):
+            raise OperatorConflict(
+                f"node {name!r} is at {node.agent_url}, not {agent_url}: check it, then approve that"
+            )
+        if node.approved:
+            return False
+        node.approved = True
+        log.info("node_approved", node=name, agent_url=node.agent_url)
+        self.save()
+        return True
+
+    def node_approved(self, name: str) -> bool:
+        """Whether node *name*'s services may have their tenants' admin tokens: one the config file or an operator
+        named, or an announced one an operator approved."""
+        if name in self.configured_nodes:
+            return True
+        node = self.announced.get(name)
+        return node is not None and node.approved
 
     def forget_node(self, name: str) -> bool:
         """Forget an announced node. :class:`OperatorConflict` while operator services sit on it, as for an operator
@@ -439,8 +472,9 @@ class Registry:
             reg = self.tenants[svc.tenant]
             res = next(r for r in reg.manifest.residents if r.name == svc.resident)
             entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
-            # An announced node whose agent stopped renewing gets no admin token until it announces again.
-            send = res.admin_auth and not self.node_lapsed(svc.node)
+            # An announced node gets no admin token before an operator approves it (ADR-0021), nor while its agent has
+            # stopped renewing.
+            send = res.admin_auth and self.node_approved(svc.node) and not self.node_lapsed(svc.node)
             token = reg.token_for(entry.id, host_network=entry.host_network) if entry else reg.token_for()
             svc.with_token(token if send else None)
         self.services, self.placements = services, placements
@@ -630,6 +664,7 @@ class Registry:
                     "announced_at": a.announced_at if a else None,
                     "seen_at": a.seen_at if a else None,
                     "lapsed": self.node_lapsed(name),
+                    "approved": self.node_approved(name),
                     "containers": len(self.inventory[name]) if name in self.inventory else None,
                     "refused": self._describe_refused(name),
                 }
@@ -673,6 +708,7 @@ class Registry:
                     "gpu": a.gpu,
                     "announced_at": a.announced_at.isoformat(),
                     "seen_at": a.seen_at.isoformat(),
+                    "approved": a.approved,
                 }
                 for n, a in self.announced.items()
             },
@@ -727,6 +763,8 @@ class Registry:
                         int(row.get("gpu", 0)),
                         datetime.fromisoformat(row["announced_at"]),
                         datetime.fromisoformat(row["seen_at"]),
+                        # Saved before approvals existed: it already had the tokens, so an upgrade keeps it working.
+                        row.get("approved", True) is True,
                     )
         operator = data.get("operator") or {}
         for n, row in (operator.get("nodes") or {}).items():
@@ -792,6 +830,9 @@ def _agent_url(url: str) -> str:
         raise RegistrationError("agent_url must be an http:// or https:// URL with a host")
     if parts.username or parts.password or parts.query or parts.fragment:
         raise RegistrationError("agent_url must not carry credentials, a query or a fragment")
+    if any(not c.isprintable() or c.isspace() for c in url):
+        # An operator approves a node by reading this address (ADR-0021): it must look like the host it reaches.
+        raise RegistrationError("agent_url must not contain spaces or control characters")
     return url.rstrip("/")
 
 
