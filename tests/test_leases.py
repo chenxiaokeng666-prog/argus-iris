@@ -357,7 +357,9 @@ def broker_with(nodes: dict[str, NodeState]) -> Broker:
 
 
 def coordinator(app, **kw) -> BrokerCoordinator:
-    return BrokerCoordinator("http://iris", tenant="agent-composer", async_transport=httpx.ASGITransport(app=app), **kw)
+    return BrokerCoordinator(
+        "https://iris", tenant="agent-composer", async_transport=httpx.ASGITransport(app=app), **kw
+    )
 
 
 async def test_cortex_client_takes_and_releases_a_lease(monkeypatch):

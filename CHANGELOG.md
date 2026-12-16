@@ -4,6 +4,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Changed
+
+- Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was 0.19). Cortex's lease clients since 0.20 send the broker token over plain
+  `http://` only to loopback or a host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
