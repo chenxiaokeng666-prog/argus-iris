@@ -495,9 +495,10 @@ function renderRegistry() {
   fill($("table.node-list tbody"), registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
     if (n.origin === "agent") {
-      const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget" });
+      // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0019).
+      const btn = el("button", { type: "button", class: "btn ghost small", "data-needs": "operator", text: "Forget" });
       btn.addEventListener("click", () => forget(`nodes/${encodeURIComponent(n.name)}`, `node:${n.name}`, btn, cell,
-        `Forget node ${n.name}?`, "iris stops polling it and its services. If its agent is still running it announces itself again within a minute."));
+        `Forget node ${n.name}?`, "iris stops polling it and its services. If its agent is still running it announces itself again within a minute.", "operator"));
       cell.append(btn);
     }
     const st = nodes.get(n.name);
@@ -599,15 +600,15 @@ setInterval(loadRegistry, 20000);
 const lastResult = new Map(); // action key -> result element (kept across re-renders)
 const warmSummary = (b) => (b.up ? "" : "still down: ")
   + (b.detail ?? [b.started_container && "container started", b.warmed && "warmed", `up after ${b.waited_s.toFixed(1)}s`].filter(Boolean).join(", "));
-async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary }) {
-  if (!hasToken() && !(await askToken())) return null; // the token dialog was cancelled
+async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary, kind = "caller" }) {
+  if (!hasToken(kind) && !(await askToken(kind))) return null; // the token dialog was cancelled
   const label = btn.textContent;
   btn.disabled = true;
   btn.setAttribute("aria-busy", "true");
   btn.textContent = busyLabel;
   let msg, ok = false;
   try {
-    const res = await authedFetch(api(path), { method });
+    const res = await authedFetch(api(path), { method }, { kind });
     if (!res) return null;
     const body = await res.json().catch(() => ({}));
     ok = res.ok && body.up !== false && body.confirmed !== false;
@@ -637,9 +638,9 @@ function confirmForget(title, body) {
     confirmDlg.returnValue = "";
   }, { once: true }));
 }
-async function forget(path, key, btn, cell, title, body) {
+async function forget(path, key, btn, cell, title, body, kind = "caller") {
   if (!(await confirmForget(title, body))) return;
-  const ok = await runAction(path, key, btn, cell, { method: "DELETE", busyLabel: "Forgetting…", summary: () => "forgotten" });
+  const ok = await runAction(path, key, btn, cell, { method: "DELETE", busyLabel: "Forgetting…", summary: () => "forgotten", kind });
   if (ok) loadRegistry();
 }
 
@@ -653,6 +654,8 @@ onTokenChange(({ token, broker, proxied }) => {
   $("#token-btn").textContent = token ? "Broker token ✓" : "Broker token";
   $("#token-state").textContent = token ? "set for this tab" : "not set";
 });
+
+onTokenChange(({ broker }) => { document.body.dataset.operator = broker ? "on" : "off"; }, "operator");
 
 // ---------- tabs ----------
 // Selection follows focus (arrow keys, Home, End). Hidden panels stay findable with find-in-page where supported.

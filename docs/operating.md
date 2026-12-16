@@ -128,8 +128,8 @@ every minute (`POST /nodes`, authenticated with the agent token) and becomes a n
 (`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one. An announced node keeps its address,
 lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often without `IRIS_AGENT_URL`), its
 announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). `/registry` shows the last refused
-announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the caller token
-(`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
+announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the operator token
+(`IRIS_OPERATOR_TOKEN`, ADR-0019); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
 ### Adding services and nodes without editing the config
@@ -265,8 +265,8 @@ under `crowded_out`.
 It updates live from `/events`. **Services** (`/ui/#services`) lists every service with where it came from, how iris
 reaches it and whether its agent will start it, each registered tenant with where its residents landed (or why not),
 and every node, with Forget for registrations and announced nodes. **Connect** (`/ui/#connect`) has the settings to copy
-for a new service or GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
-token". It is kept in that tab's session storage only.
+for a new service or GPU host. To warm, evict or forget a registration from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
+token". Forgetting a node asks for `IRIS_OPERATOR_TOKEN`. Each is kept in that tab's session storage only.
 
 
 ## Troubleshooting
@@ -333,7 +333,7 @@ the image ran as uid 8120 is root-owned. Fix it once with
 
 **An agent's announcement is refused (409, `node_announce_refused` in the broker's log).** A node keeps the agent URL
 it was first announced from, even after it has lapsed ([ADR-0012](adr/0012-an-announced-node-keeps-its-url-until-it-is-forgotten.md)). If the host's address really changed,
-forget the node first, with `DELETE /nodes/{name}` and the caller token, or with Forget under **Services** on the
+forget the node first, with `DELETE /nodes/{name}` and the operator token, or with Forget under **Services** on the
 dashboard.
 
 **The dashboard says `observe-only` and nothing is ever queued or evicted.** That is the default. `admission: observe`

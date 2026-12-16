@@ -3,7 +3,8 @@
 Serve with ``argus-iris serve`` or ``uvicorn --factory argus_iris.server.app:create_app``. The lease routes are
 DESIGN.md's "API (v1)" with argus-cortex's wire models; admission is :mod:`argus_iris.broker.leases`' (``observe``
 or ``enforce``). Every write passes the shared WriteGuard and needs ``Authorization: Bearer $ARGUS_GPU_BROKER_TOKEN``
-(``check_caller``); with that token unset the broker refuses them (ADR-0013). Test the lease routes with argus-cortex's
+(``check_caller``), or the operator token on ``/operator`` and ``DELETE /nodes/{name}`` (``check_operator``); with
+that token unset the broker refuses them (ADR-0013). Test the lease routes with argus-cortex's
 own ``BrokerCoordinator`` over ``httpx.ASGITransport``.
 
 ``/health`` is argus-cortex's ``install_health``: ``ServiceHealth`` plus the broker's own fields through ``extra`` (the
@@ -523,8 +524,10 @@ def create_app(
 
     @app.delete("/nodes/{name}")
     async def forget_node(name: str, authorization: str | None = Header(default=None)) -> dict:
-        """Forget an announced node (a host taken out of service). Configured nodes stay: edit the config file."""
-        check_caller(authorization)
+        """Forget an announced node (a host taken out of service, or moved to another address). Needs the operator
+        token: a forgotten name is free for any agent to announce elsewhere, and the node's services and their
+        tenants' admin tokens follow it (ADR-0012, ADR-0019). Configured nodes stay: edit the config file."""
+        check_operator(authorization)
         if name in broker.registry.file_nodes:
             raise HTTPException(409, f"node {name!r} is in the config file")
         if name in broker.registry.operator_nodes:
