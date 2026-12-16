@@ -36,6 +36,7 @@ def serve(
     import uvicorn  # noqa: PLC0415
     from argus_cortex import settings  # noqa: PLC0415
 
+    from argus_iris.broker.advertise import plan  # noqa: PLC0415
     from argus_iris.broker.config import load_config  # noqa: PLC0415
     from argus_iris.broker.policy import load_policy  # noqa: PLC0415
     from argus_iris.server.app import create_app  # noqa: PLC0415
@@ -53,7 +54,7 @@ def serve(
     applied = settings.apply(names)
     if applied:
         typer.echo(f"suite settings: {', '.join(applied)} read from the suite file", err=True)
-    uvicorn.run(create_app(cfg, policy=load_policy(policy)), host=host, port=port)
+    uvicorn.run(create_app(cfg, policy=load_policy(policy), advertise=plan(host, port)), host=host, port=port)
 
 
 @app.command()

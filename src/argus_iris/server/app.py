@@ -45,6 +45,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import argus_iris
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
+from argus_iris.broker.advertise import Advertisement, Advertiser
 from argus_iris.broker.caller_token import ensure_caller_token
 from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, ingress, load_config, report_only
 from argus_iris.broker.leases import LeaseConflict, LeaseRecord
@@ -242,7 +243,12 @@ def same_host_allowed(refuse: Refuse) -> Refuse:
 
 
 def create_app(
-    config: BrokerConfig | None = None, *, broker: Broker | None = None, poll: bool = True, policy: Policy | None = None
+    config: BrokerConfig | None = None,
+    *,
+    broker: Broker | None = None,
+    poll: bool = True,
+    policy: Policy | None = None,
+    advertise: Advertisement | None = None,
 ) -> FastAPI:
     if broker is None:
         broker = Broker(config or load_config(), policy=policy if policy is not None else load_policy())
@@ -255,9 +261,14 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         task = asyncio.create_task(broker.run(), name="iris-broker-poll") if poll else None
         log.info("broker_started", nodes=sorted(config.nodes), services=[s.id for s in config.services])
+        advertiser = Advertiser(advertise) if advertise else None  # zeroconf, only when serve was asked to (#157)
+        if advertiser:
+            await advertiser.start()
         try:
             yield
         finally:
+            if advertiser:
+                await advertiser.stop()
             if task:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

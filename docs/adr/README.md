@@ -39,5 +39,6 @@ The records below were backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs (
 | [0015](0015-operators-edit-services-and-nodes-with-their-own-token.md) | Operators add services and nodes from the dashboard, with a token callers never hold | proposed | 2026-12-13 |
 | [0016](0016-outside-clients-read-a-versioned-surface.md) | Outside clients read a versioned surface, checked against a committed schema | proposed | 2026-12-14 |
 | [0017](0017-ingress-relaxes-the-write-guard-and-grants-nothing.md) | Behind ingress the broker accepts same-host writes and the dashboard stops asking for tokens; nothing is granted | proposed | 2026-12-14 |
+| [0018](0018-the-broker-advertises-itself-over-zeroconf-only-when-asked.md) | The broker advertises itself over zeroconf only when asked, never on loopback, and never with a token | proposed | 2026-12-16 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.

@@ -16,6 +16,9 @@ add-on or custom integration. A custom integration that sets this up without YAM
 **The agent does not run on Home Assistant OS.** Home Assistant OS ships no NVIDIA driver, so a GPU in that machine
 cannot be read. Put the agent on the machine that has the GPU, as the [README quickstart](../README.md) shows.
 
+A broker started with `IRIS_ZEROCONF=1` on a LAN address advertises itself, and the Home Assistant integration then
+offers it without a typed URL ([operating.md](operating.md)).
+
 Home Assistant must be able to reach the broker's port (8120). The standalone install listens on `127.0.0.1` only,
 so nothing off that machine reaches it: when Home Assistant is on another machine, set `IRIS_BIND` to the broker
 machine's LAN address in an `.env` file beside `compose.yaml` and run `docker compose up -d` again. Anyone who can
