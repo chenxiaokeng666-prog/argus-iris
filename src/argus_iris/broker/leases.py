@@ -356,6 +356,9 @@ class LeaseBook:
         self._last_used: dict[tuple[str, str], datetime] = {}  # (node, model or service) -> when its last lease ended
         self._services: dict[str, str | None] = {}  # lease id -> the service it was granted on
         self._reclaimed: dict[str, datetime] = {}  # lease id -> when a stall reclaimed it (resume must not re-grant)
+        # Forgotten lease -> its tenant. Resume by anyone else stays a conflict for the life of this process.
+        # A restart clears it: an id the book has never stored is how a client re-attaches after one (DESIGN.md).
+        self._owner: dict[str, str] = {}
         self._yield_since: dict[str, datetime] = {}  # lease id -> when it was first asked to yield (the reclaim clock)
         self._polling: Counter[str] = Counter()  # lease id -> long polls held open on it now (it is being polled)
 
@@ -431,23 +434,28 @@ class LeaseBook:
         self._constraints[lease_id] = constraints
         return rec
 
+    def _not_owner(self, req: LeaseRequest) -> None:
+        """Refuse a resume of a lease this book still knows belongs to someone else, including after it was forgotten."""
+        rec = self.leases.get(req.resume or "")
+        owner = rec.tenant if rec is not None else self._owner.get(req.resume or "")
+        if owner is not None and owner != req.tenant:
+            raise LeaseConflict(f"lease {req.resume!r} belongs to another tenant")
+
     def _refuse_reclaimed(self, req: LeaseRequest, now: datetime) -> LeaseRecord:
         """A stalled lease that was reclaimed stays ended: its keepalive's resume gets the refusal back."""
-        rec = self.leases.get(req.resume or "")
-        if rec is not None and rec.tenant != req.tenant:
-            raise LeaseConflict(f"lease {req.resume!r} belongs to another tenant")
+        assert req.resume
+        self._not_owner(req)
+        rec = self.leases.get(req.resume)
         if rec is None:  # forgotten since: answer with a fresh refused record under the old id
-            rec = self._record(req, req.resume or "", now, resumed=True)
+            rec = self._record(req, req.resume, now, resumed=True)
             self._end(rec, "refused", now, reason="reclaimed: stalled with no GPU activity")
         return rec
 
     def _resume(self, req: LeaseRequest, now: datetime) -> LeaseRecord:
         """Re-attach running work under its old id: granted at once, whatever the book says (DESIGN.md, API)."""
         assert req.resume
+        self._not_owner(req)
         rec = self.leases.get(req.resume)
-        if rec is not None and rec.tenant != req.tenant:
-            # Re-attaching would keep another tenant's grant alive; re-recording would replace its lease.
-            raise LeaseConflict(f"lease {req.resume!r} belongs to another tenant")
         if rec is not None and rec.state == "granted":
             self._beat(rec, now)
             return rec
@@ -929,6 +937,7 @@ class LeaseBook:
         self._services.pop(rec.lease_id, None)
         self._evicting.pop(rec.lease_id, None)
         self._constraints.pop(rec.lease_id, None)
+        self._owner[rec.lease_id] = rec.tenant
         # Only its own entry: a resumed record carries its request_id without owning it, and a newer lease made under
         # that id must stay the answer to a retry.
         if rec.request_id and self._by_request.get((rec.tenant, rec.request_id)) == rec.lease_id:
