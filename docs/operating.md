@@ -74,7 +74,7 @@ A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scr
 so they run the same from a shell as from Octopus. On the broker host, from a checkout of the release you deploy:
 
 ```bash
-export IRIS_ENV=production IRIS_TAG=0.3.0 HOST_IP=<the LAN address services bind to>
+export IRIS_ENV=production IRIS_TAG=0.4.0 HOST_IP=<the LAN address services bind to>
 # Writes /srv/argus-iris/production/{iris,policy}.yaml.next and checks them with the release's own image.
 IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E .octopus/scripts/render-config.sh
 # Swaps the files in and restarts the broker only when something changed.
@@ -87,7 +87,7 @@ sudo -E .octopus/scripts/deploy-broker.sh
 it leaves that file as it is. On each GPU host:
 
 ```bash
-IRIS_TAG=0.3.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
+IRIS_TAG=0.4.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
   IRIS_AGENT_TOKEN=<agent token> .octopus/scripts/deploy-agent.sh
 ```
 
