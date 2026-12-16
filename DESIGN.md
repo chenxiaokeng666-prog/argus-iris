@@ -291,7 +291,7 @@ registration; its services stay while their containers exist, since iris may hav
 container is removed. Agents announce themselves the same way (`POST /nodes`, with the agent token), so a new GPU host
 needs no broker config. An announcement cannot move a known node to another URL, lapsed or not (409): the node's
 services and their admin tokens would follow it, and the shared agent token does not say it is the same agent. An
-operator forgets it first (`DELETE /nodes/{name}`, caller token; ADR-0012).
+operator forgets it first (`DELETE /nodes/{name}`, operator token; ADR-0012, ADR-0020).
 Starting a registered container still needs that host's consent: its agent's allowlist, or the
 `argus.iris.manage` label where the agent opted in to it (`IRIS_AGENT_MANAGE_LABEL`).
 
@@ -332,7 +332,7 @@ broker they are refused with 403 (ADR-0013).
 | `POST` | `/tenants` | Register a `TenantManifest` (headers `X-Argus-Admin-Token`, `X-Argus-Container-Id`); its residents become services where an agent reports their containers. |
 | `DELETE` | `/tenants/{tenant}` | Sign off: the registration lapses now. `?purge=true` drops it and its services at once. |
 | `GET` | `/services`, `/registry` | Every service with its origin (`config` or `tenant`); registered tenants with where each resident landed or why not, and nodes with theirs. |
-| `POST` | `/nodes` | An agent announces its node (agent token). `DELETE /nodes/{name}` forgets an announced one. |
+| `POST` | `/nodes` | An agent announces its node (agent token). `DELETE /nodes/{name}` forgets an announced one (operator token). |
 | `GET`, `PUT`, `DELETE` | `/operator`, `/operator/nodes/{name}`, `/operator/services/{id}` | Services and nodes an operator adds (operator token, not the caller's; ADR-0015). Kept in the state directory; the config file wins. |
 | `POST` | `/operator/probe` | Whether the broker reaches a URL (name, TCP, HTTP), with what to try for the step that fails (operator token). |
 | `GET` | `/directory`, `/directory/{peer}`, `/directory/sd` | Service directory (#48): containers labelled `argus.peer` with URL and health; peer lookup (caller token); Prometheus http_sd. |

@@ -20,6 +20,7 @@ from argus_iris.server.app import create_app
 
 T0 = datetime(2026, 11, 23, tzinfo=UTC)
 CALLER, AGENT = "caller-token", "agent-token"
+OPERATOR = {"Authorization": "Bearer operator-token"}
 
 CONFIG = {
     "nodes": {
@@ -256,6 +257,7 @@ def api(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", CALLER)
     monkeypatch.setenv("IRIS_AGENT_TOKEN", AGENT)
     monkeypatch.setenv("IRIS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("IRIS_OPERATOR_TOKEN", "operator-token")
     broker = Broker(
         BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agents))
     )
@@ -311,10 +313,24 @@ def test_nodes_announce_with_the_agent_token(api) -> None:
     r = client.post("/nodes", json={"name": "spare", "port": 9111}, headers={"Authorization": f"Bearer {AGENT}"})
     assert r.json()["agent_url"] == "http://testclient:9111"
 
-    auth = {"Authorization": f"Bearer {CALLER}"}
-    assert client.delete("/nodes/rtx4060", headers=auth).status_code == 409  # configured
-    assert client.delete("/nodes/gtx1070", headers=auth).status_code == 200
+    assert client.delete("/nodes/rtx4060", headers=OPERATOR).status_code == 409  # configured
+    assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     assert "gtx1070" not in broker.nodes and "gtx1070" not in broker.config.nodes
+
+
+def test_only_the_operator_token_forgets_a_node(api, monkeypatch) -> None:
+    """ADR-0020: a forget frees the name for another address, so the token every service holds must not do it."""
+    client, broker = api
+    agent = {"Authorization": f"Bearer {AGENT}"}
+    assert client.post(
+        "/nodes", json={"name": "gtx1070", "agent_url": "http://192.0.2.12:9110"}, headers=agent
+    ).is_success
+    for headers in ({"Authorization": f"Bearer {CALLER}"}, agent, {}):
+        assert client.delete("/nodes/gtx1070", headers=headers).status_code == 401
+    monkeypatch.delenv("IRIS_OPERATOR_TOKEN")  # closed, not open, while the broker has none
+    for headers in ({"Authorization": f"Bearer {CALLER}"}, OPERATOR):
+        assert client.delete("/nodes/gtx1070", headers=headers).status_code == 403
+    assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
 
 
 def test_operator_tokens_never_reach_a_registered_host(monkeypatch) -> None:
@@ -645,7 +661,7 @@ def test_moving_a_live_node_is_a_409_on_the_route(api) -> None:
     r = client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}, headers=agent)
     assert r.status_code == 409 and "192.0.2.12" in r.json()["detail"]
     assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
-    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     r = client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}, headers=agent)
     assert r.status_code == 200 and r.json()["status"] == "added"
 
@@ -672,7 +688,7 @@ def test_a_lapsed_node_at_another_url_is_a_409_and_shows_on_the_registry(api) ->
     assert node["refused"]["agent_url"] == "http://198.51.100.7:9110" and node["refused"]["count"] == 2
     assert datetime.fromisoformat(node["refused"]["at"]) == later
 
-    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     assert client.post("/nodes", json=moved, headers=agent).json()["status"] == "added"
     node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
     assert node["refused"] is None and not node["lapsed"]
