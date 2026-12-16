@@ -114,17 +114,37 @@ CHECKER = "src/argus_iris/ui/vendor/dh/sync-shared.mjs"
 BRAND_CHECKER = "scripts/sync_brand.py"
 
 
+def _effective_shell(step: dict, job: dict, workflow: dict | None) -> str:
+    """The shell GitHub runs *step* with: the step, else the job's ``defaults.run.shell``, else the workflow's.
+
+    A missing key inherits. Only an explicit ``bash`` (or no shell anywhere, which is GitHub's ``bash -e``) keeps
+    the checksum failure from being ignored.
+    """
+    if isinstance(step.get("shell"), str):
+        return step["shell"]
+    for owner in (job, workflow or {}):
+        defaults = owner.get("defaults")
+        if not isinstance(defaults, dict):
+            continue
+        run = defaults.get("run")
+        if isinstance(run, dict) and isinstance(run.get("shell"), str):
+            return run["shell"]
+    return "bash"
+
+
 def _checker_step_problems(
     job: dict,
     *,
     checker: str = CHECKER,
     pin: str = "DH_SHARED_CHECKER_SHA256",
     invoke: str = 'node "$checker"',
+    workflow: dict | None = None,
 ) -> list[str]:
     """Why *job* might run a checker the pinned hash did not verify. Empty when the step that runs *invoke*
     sets ``checker`` to *checker*, verifies that file against *pin* first, and nothing lets a mismatch through:
-    no condition on the step, no ``continue-on-error``, a shell that stops on the first error (GitHub's default
-    ``bash -e``), and no ``set +e`` or ``||`` anywhere in it. The job must not continue on error either: that
+    no condition on the step, no ``continue-on-error``, a shell that stops on the first error (the step's own
+    shell, else ``defaults.run.shell`` on the job and then the workflow, else GitHub's ``bash -e``), and no
+    ``set +e`` or ``||`` anywhere in it. The job must not continue on error either: that
     makes the whole job, mismatch included, non-blocking. Defaults are the dh-shared job; the brand job passes
     its own checker, pin and ``python3`` invoke."""
     if job.get("continue-on-error") not in (None, False):
@@ -138,8 +158,9 @@ def _checker_step_problems(
         problems.append(f"the step is conditional: if: {step['if']}")
     if step.get("continue-on-error") not in (None, False):
         problems.append("continue-on-error")
-    if step.get("shell", "bash") != "bash":
-        problems.append(f"shell {step['shell']!r}: GitHub's bash is the one run with -e")
+    shell = _effective_shell(step, job, workflow)
+    if shell != "bash":
+        problems.append(f"shell {shell!r}: GitHub's bash is the one run with -e")
     joined = re.sub(r"\\\n\s*", " ", step["run"])  # a backslash continuation is one command
     lines = [ln.strip() for ln in joined.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     if any(re.search(r"\bset\s+(\+e|\+o\s+errexit)", ln) for ln in lines):
@@ -215,6 +236,18 @@ def test_every_way_round_the_checker_pin_is_caught() -> None:
         "sh has no errexit by default": {"shell": "sh"},
     }.items():
         assert _checker_step_problems({"steps": [good | extra]}), why
+    assert _checker_step_problems({"defaults": {"run": {"shell": "pwsh"}}, "steps": [good]}), "job defaults.run.shell"
+    assert _checker_step_problems({"steps": [good]}, workflow={"defaults": {"run": {"shell": "python"}}}), (
+        "workflow defaults.run.shell"
+    )
+    assert (
+        _checker_step_problems(
+            {"defaults": {"run": {"shell": "bash"}}, "steps": [good]},
+            workflow={"defaults": {"run": {"shell": "pwsh"}}},
+        )
+        == []
+    ), "a job bash default wins over the workflow"
+    assert _checker_step_problems({"defaults": {"run": {"shell": "pwsh"}}, "steps": [good | {"shell": "bash"}]}) == []
     assert _checker_step_problems({"steps": [good, good]}), "two steps run the checker"
     assert _checker_step_problems({"continue-on-error": True, "steps": [good]}), "job-level continue-on-error"
 
