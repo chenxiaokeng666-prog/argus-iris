@@ -304,3 +304,30 @@ def test_a_pre_release_never_moves_latest() -> None:
 def test_dependabot_waits_a_week_for_new_releases() -> None:
     for update in _load(ROOT / ".github" / "dependabot.yml")["updates"]:
         assert update["cooldown"]["default-days"] >= 7
+
+
+def test_a_tag_gets_a_github_release_after_pypi() -> None:
+    """0.2.3 to 0.4.0 were tagged and published with no GitHub Release: release.yml had no job for one."""
+    job = _load(WORKFLOWS / "release.yml")["jobs"]["github-release"]
+    assert job["needs"] == "publish-pypi"
+    assert job["permissions"] == {"contents": "write"}  # write on this job only; the workflow stays read
+    run = _runs(job)
+    assert "CHANGELOG.md" in run and "gh release create" in run and "gh release edit" in run
+
+
+def _release_notes(changelog: str, version: str) -> str:
+    """The workflow's awk extraction of one version's section, run on *changelog*."""
+    job = _load(WORKFLOWS / "release.yml")["jobs"]["github-release"]
+    [step] = [s for s in job["steps"] if "awk" in s.get("run", "")]
+    awk = next(line for line in step["run"].splitlines() if "awk" in line).strip().removesuffix("\\").strip()
+    program = awk.split("'")[1]
+    return subprocess.run(
+        ["awk", "-v", f"head=## [{version}]", program], input=changelog, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_release_notes_are_the_versions_changelog_section() -> None:
+    changelog = "# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2026-01-02\n\n- New thing\n\n## [1.1.0]\n\n- Old\n"
+    assert _release_notes(changelog, "1.2.0").strip() == "- New thing"
+    assert _release_notes(changelog, "9.9.9").strip() == ""  # no section: the job fails rather than publish nothing
+    assert "## [Unreleased]" in (ROOT / "CHANGELOG.md").read_text()
