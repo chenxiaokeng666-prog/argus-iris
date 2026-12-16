@@ -495,6 +495,13 @@ function renderRegistry() {
   fill($("table.node-list tbody"), registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
     if (n.origin === "agent") {
+      if (n.approved === false) {
+        // For the address on this row: the broker refuses if another agent has taken the name since (ADR-0021).
+        const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
+          title: "let its services have their tenants' admin tokens" });
+        ok.addEventListener("click", () => approveNode(n, ok, cell));
+        cell.append(ok);
+      }
       // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0020).
       const btn = el("button", { type: "button", class: "btn ghost small", "data-needs": "operator", text: "Forget" });
       btn.addEventListener("click", () => forget(`nodes/${encodeURIComponent(n.name)}`, `node:${n.name}`, btn, cell,
@@ -506,7 +513,8 @@ function renderRegistry() {
       el("td", {}, n.name, st?.gpu ? el("span", { class: "sub", text: st.gpu.name }) : null),
       el("td", {}, el("span", { class: n.origin === "agent" ? "chip tenant" : "chip", text: n.origin === "agent" ? "announced" : "config" })),
       el("td", {}, el("code", { text: n.agent_url }),
-        st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null),
+        st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null,
+        n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null),
       el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null ? "the agent does not list containers (older than this broker?)" : null }),
       cell);
   }));
@@ -600,7 +608,7 @@ setInterval(loadRegistry, 20000);
 const lastResult = new Map(); // action key -> result element (kept across re-renders)
 const warmSummary = (b) => (b.up ? "" : "still down: ")
   + (b.detail ?? [b.started_container && "container started", b.warmed && "warmed", `up after ${b.waited_s.toFixed(1)}s`].filter(Boolean).join(", "));
-async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary, kind = "caller" }) {
+async function runAction(path, key, btn, cell, { method = "POST", json, busyLabel, summary, kind = "caller" }) {
   if (!hasToken(kind) && !(await askToken(kind))) return null; // the token dialog was cancelled
   const label = btn.textContent;
   btn.disabled = true;
@@ -608,7 +616,8 @@ async function runAction(path, key, btn, cell, { method = "POST", busyLabel, sum
   btn.textContent = busyLabel;
   let msg, ok = false;
   try {
-    const res = await authedFetch(api(path), { method }, { kind });
+    const res = await authedFetch(api(path), json === undefined ? { method }
+      : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) }, { kind });
     if (!res) return null;
     const body = await res.json().catch(() => ({}));
     ok = res.ok && body.up !== false && body.confirmed !== false;
@@ -642,6 +651,12 @@ async function forget(path, key, btn, cell, title, body, kind = "caller") {
   if (!(await confirmForget(title, body))) return;
   const ok = await runAction(path, key, btn, cell, { method: "DELETE", busyLabel: "Forgetting…", summary: () => "forgotten", kind });
   if (ok) loadRegistry();
+}
+async function approveNode(n, btn, cell) {
+  const ok = await runAction(`operator/nodes/${encodeURIComponent(n.name)}/approve`, `node:${n.name}`, btn, cell,
+    { json: { agent_url: n.agent_url }, busyLabel: "Approving…", summary: () => "approved", kind: "operator" });
+  // A 409 says the node is at another address now: show that one, so the operator checks it before approving.
+  if (ok !== null) loadRegistry();
 }
 
 // ---------- token ----------
