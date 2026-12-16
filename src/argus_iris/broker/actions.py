@@ -21,7 +21,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
-from typing import TYPE_CHECKING, Literal, TypeVar
+from typing import TYPE_CHECKING, Literal
 
 import httpx
 import structlog
@@ -38,8 +38,6 @@ if TYPE_CHECKING:
 log = structlog.get_logger("argus_iris.actions")
 
 WARM_POLL_S = 2.0
-
-_M = TypeVar("_M", ResidentActionReply, ResidentBusyReply)
 
 
 class ActionError(RuntimeError):
@@ -100,7 +98,7 @@ async def container_action(broker: Broker, svc: ServiceConfig, action: Literal["
         raise ActionError(f"agent on {svc.node} refused to {action} {svc.container}: HTTP {resp.status_code} {detail}")
 
 
-def _reply(resp: httpx.Response, model: type[_M]) -> _M | None:
+def _reply[M: (ResidentActionReply, ResidentBusyReply)](resp: httpx.Response, model: type[M]) -> M | None:
     """The reply as the resident contract's model, or None when the service does not follow it yet."""
     try:
         return model.model_validate(resp.json())

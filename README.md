@@ -98,7 +98,7 @@ Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the br
 `docker compose down` stops both. The tokens live in the `iris-state` volume with the registrations, so
 `docker compose down -v` deletes them, and the next start makes new ones.
 
-**Without Docker** (Python 3.11+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
+**Without Docker** (Python 3.12+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
 
 ```bash
 IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
