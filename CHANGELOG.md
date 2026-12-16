@@ -6,6 +6,14 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Changed
 
+- **Breaking, security:** a node that announces itself gets no tenant's admin token until an operator approves it
+  (ADR-0021): **Approve** on the dashboard's **Services** tab, or `POST /operator/nodes/{name}/approve` with the
+  operator token. It is polled and takes leases before that; only routes marked `admin_auth` need the approval. Nodes
+  the broker already knew when it was upgraded count as approved, so check that list once. A broker without
+  `IRIS_OPERATOR_TOKEN` cannot approve: list such a node under `nodes` in `iris.yaml`. `/registry` shows `approved`.
+  The approval lives in the state directory: a broker without one (no `IRIS_STATE_DIR`) loses every approval when it
+  restarts, so list its nodes under `nodes` in `iris.yaml` instead. A rollback to 0.4.0 drops the record of which
+  nodes are unapproved, and they count as approved after upgrading again: check the list after one.
 - **Breaking, security:** `DELETE /nodes/{name}` (forget an announced node) needs the operator token,
   `IRIS_OPERATOR_TOKEN`, not the caller token every service holds (ADR-0020). Forgetting frees the name for another
   address, and the node's services and their tenants' admin tokens go with it, so ADR-0012 meant it to be an operator's

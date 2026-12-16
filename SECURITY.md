@@ -25,7 +25,8 @@ node needs the agent token.
 **Registered services.** The broker never contacts a host a caller named: a service's address comes from the agent's
 inventory. A registered tenant's admin token goes only to that tenant's services and is stored in
 `$IRIS_STATE_DIR/registrations.json` with mode 0600. Callers share one token, so one can register under another
-tenant's name, but a manifest with other residents does not inherit the tokens sent before it.
+tenant's name, but a manifest with other residents does not inherit the tokens sent before it. Agents share one too,
+so a node that announces itself gets no admin token until an operator approves it (ADR-0021).
 
 **Mounting the Docker socket `:ro` is not a restriction.** It protects the socket file, not the API behind it. The
 standalone agent is kept to `127.0.0.1` whatever `IRIS_BIND` says, and has no token, so it takes no container action.

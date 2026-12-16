@@ -241,3 +241,40 @@ def test_forgetting_a_node_sends_the_operator_token_and_a_tenant_the_callers() -
         ["ask", "caller"],
         ["DELETE", "tenants/t", "caller"],
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's approveNode")
+@pytest.mark.parametrize("status", [200, 409])
+def test_approving_a_node_sends_its_address_with_the_operator_token(status: int) -> None:
+    """ADR-0021: the body names the address on the row, and the registry is read again whatever the answer."""
+    src = (resources.files("argus_iris") / "ui" / "app.js").read_text()
+    script = "\n".join(
+        [
+            "const api = (p) => p, seen = [], lastResult = new Map();",
+            "const loadRegistry = () => seen.push(['reload']);",
+            "const hasToken = (k = 'caller') => { seen.push(['has', k]); return true; };",
+            "const askToken = async () => 't';",
+            "const authedFetch = async (p, init, { kind = 'caller' } = {}) => {",
+            "  seen.push([init.method, p, kind, init.headers?.['Content-Type'], JSON.parse(init.body)]);",
+            f"  return {{ ok: {str(status == 200).lower()}, status: {status}, json: async () => ({{}}) }}; }};",
+            "const el = () => ({ cloneNode: () => ({}) });",
+            "const btn = { setAttribute() {}, removeAttribute() {} }, cell = { querySelector: () => null, append() {} };",
+            src[src.index("async function runAction") : src.index("const confirmDlg")],
+            src[src.index("async function approveNode") : src.index("// ---------- token")],
+            "(async () => { await approveNode({ name: 'gpu1', agent_url: 'http://192.0.2.12:9110' }, btn, cell);",
+            "console.log(JSON.stringify(seen)); })();",
+        ]
+    )
+    out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
+    assert out == [
+        ["has", "operator"],
+        [
+            "POST",
+            "operator/nodes/gpu1/approve",
+            "operator",
+            "application/json",
+            {"agent_url": "http://192.0.2.12:9110"},
+        ],
+        ["reload"],
+    ]
+    assert 'ok.addEventListener("click", () => approveNode(n, ok, cell))' in src  # the row's button calls it
