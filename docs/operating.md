@@ -83,8 +83,8 @@ sudo -E .octopus/scripts/deploy-broker.sh
 
 `render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
 `deploy-broker.sh`. Tokens can be exported with the rest: `deploy-broker.sh` writes the ones it is given to
-`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Run without any,
-it leaves that file as it is. On each GPU host:
+`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Tokens it is not
+given stay in that file as they are: to remove one, delete its line and restart the broker. On each GPU host:
 
 ```bash
 IRIS_TAG=0.4.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
@@ -109,7 +109,9 @@ startup (`POST /tenants`) and renews it every five minutes. Older clients regist
 (by name, else compose service): the node is that agent's, and `base_url` is that agent's host plus the container's
 published port (the resident's `port` picks one when it publishes several). The caller's own host is never used. A
 resident with `admin_auth` is called with the admin token the client sent (`X-Argus-Admin-Token`, from its
-`ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. `iris.yaml` entries win:
+`ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. When a tenant registers
+a manifest with different residents, tokens sent with the earlier one go only to the containers that sent them (and not
+to one on the host's network), until each registers again. `iris.yaml` entries win:
 a resident whose container a configured service already reads is left to it. `GET /services` lists every service with
 its origin, and `GET /registry` shows each tenant's residents and where they landed or why not (the dashboard's
 Services view).
@@ -142,9 +144,9 @@ and the node appears on the GPUs tab within a minute.
   broker that generates its tokens (`IRIS_GENERATE_CALLER_TOKEN=1`) makes the agent token at that moment and keeps it in
   `<state_dir>/agent-token`, mode 600. An agent token you set yourself (`IRIS_AGENT_TOKEN`) is never shown: paste it in.
 - **The broker must be reachable from the GPU machine.** A standalone broker listens on `127.0.0.1`. Put
-  `IRIS_BIND=0.0.0.0` in the `.env` file beside `compose.yaml` and run `docker compose up -d`. A single LAN address does
-  not work there: `iris.yaml` reaches the local agent at `127.0.0.1`. This opens the broker (8120) and the local agent
-  (9110) to your network. Anyone there can read both; changing anything still needs a token. The Home Assistant
+  `IRIS_BIND=0.0.0.0` in the `.env` file beside `compose.yaml` and run `docker compose up -d`. This opens the
+  broker (8120) to your network, not the local agent, which stays on `127.0.0.1`. Anyone there can read the broker;
+  changing anything still needs a token. The Home Assistant
   add-on's port 8120 is closed until you set it under the add-on's **Configuration → Network**.
 - **The GPU machine's port 9110 must be reachable from the broker.** The broker polls the agent there.
 
