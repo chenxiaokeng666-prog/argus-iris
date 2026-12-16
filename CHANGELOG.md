@@ -4,6 +4,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Added
+
+- A release tag now creates its GitHub Release, with the version's CHANGELOG section as notes and the wheel and
+  sdist attached, once the version is on PyPI (the template's `github-release` job). 0.2.3 to 0.4.0 had none; they
+  were added by hand.
+
 ### Changed
 
 - **Breaking, security:** `DELETE /nodes/{name}` (forget an announced node) needs the operator token,
