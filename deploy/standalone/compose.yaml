@@ -13,9 +13,9 @@
 # go in a .env file beside this one, which compose reads for the ${...} below.
 #
 # Both containers use the host's network, so "localhost" in iris.yaml is this machine: an Ollama or ComfyUI listening on
-# 127.0.0.1 is reachable as it is. Both listen on 127.0.0.1 only. IRIS_BIND moves the broker to a LAN address, and only
-# the broker: the agent holds the Docker socket, which is root on this machine, so it always stays on 127.0.0.1. Read
-# SECURITY.md before setting it.
+# 127.0.0.1 is reachable as it is. Both listen on 127.0.0.1 only. IRIS_BIND=0.0.0.0 opens the broker to your network, and
+# only the broker: the agent holds the Docker socket, which is root on this machine, so it always stays on 127.0.0.1,
+# where iris.yaml has it. Read SECURITY.md before setting it.
 #
 # Needs an NVIDIA GPU, its driver and the NVIDIA Container Toolkit (Linux), or Docker Desktop with the WSL 2 backend
 # and host networking turned on (Windows). README.md "Platforms" says what each OS gets.
@@ -45,7 +45,7 @@ services:
       # A switch, not a token: make the caller and operator tokens in IRIS_STATE_DIR when none is set (ADR-0014).
       # Without them every route that changes something answers 403 (ADR-0013). See "Tokens" above.
       IRIS_GENERATE_CALLER_TOKEN: "1"
-      # Set IRIS_ZEROCONF=1 in .env to advertise the broker on the LAN (it needs IRIS_BIND to be a LAN address too),
+      # Set IRIS_ZEROCONF=1 in .env to advertise the broker on the LAN (it needs IRIS_BIND=0.0.0.0 too),
       # so Home Assistant finds it. Off by default.
       IRIS_ZEROCONF: ${IRIS_ZEROCONF:-}
       ARGUS_ENV_FILE: "off"     # no broker.env here: the generated tokens take its place

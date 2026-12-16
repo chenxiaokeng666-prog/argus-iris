@@ -14,6 +14,7 @@
   <link rel="stylesheet" href="manage.css">
   <script type="module" src="app.js"></script>
   <script type="module" src="manage.js"></script>
+  <script type="module" src="pair.js"></script>
 </head>
 <body>
   <header class="bar">
@@ -129,20 +130,49 @@
         </article>
         <article class="card" id="add-host" tabindex="-1">
           <h2>Add a GPU host</h2>
-          <p>Run <code>iris-agent</code> on the host, then list it under <code>nodes</code> in the broker's
-            <code>iris.yaml</code> (<code>gpu1: { agent_url: "http://&lt;host&gt;:9110" }</code>) and restart the broker.
-            One agent covers every GPU on its host: give each card its own node, with <code>gpu: 0</code>,
-            <code>gpu: 1</code> and so on.</p>
-          <p>Or let it announce itself: start it with the agent token and this broker's URL, and it shows up as a node
-            within a minute.</p>
-          <div class="snippet">
+          <p>Run this on the machine with the GPU. It starts <code>iris-agent</code> in Docker, the agent announces itself
+            to this broker, and the GPU shows up on the <a href="#gpus">GPUs</a> tab within a minute, with no restart.</p>
+          <p class="meta">The machine needs Docker, the NVIDIA driver and the
+            <a href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html" target="_blank" rel="noopener">NVIDIA Container Toolkit</a>.
+            The broker must reach its port 9110. Anyone who can reach that port can read the machine's GPU and container
+            list, so keep it on your own network.</p>
+          <form class="manage-form" id="pair-form">
+            <div class="field">
+              <label for="pair-node">Name</label>
+              <span class="hint" id="pair-node-hint">A short name for this GPU that no other one has.</span>
+              <input id="pair-node" name="node" required pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off"
+                spellcheck="false" aria-describedby="pair-node-hint" data-error="pair-node-error">
+              <span class="error-msg" id="pair-node-error">Error: use lower-case letters, digits, dots and dashes, starting with a letter or digit.</span>
+            </div>
+            <div class="field">
+              <label for="pair-broker">This broker's address, as the GPU machine reaches it</label>
+              <input id="pair-broker" name="broker" required autocomplete="off" spellcheck="false" inputmode="url"
+                pattern="https?://(?!localhost|127\.|\[::1\])([A-Za-z0-9.\-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~\-]+)*/?"
+                placeholder="http://192.168.1.10:8120" data-error="pair-broker-error">
+              <span class="error-msg" id="pair-broker-error">Error: enter an http address another machine can reach, like http://192.168.1.10:8120. localhost is only this machine.</span>
+            </div>
+          </form>
+          <p class="notice" id="pair-loopback" hidden><strong>Enter this machine's network address.</strong> You opened this
+            page on localhost, which the GPU machine cannot use. A standalone broker also listens on this machine only: put
+            <code>IRIS_BIND=0.0.0.0</code> in the <code>.env</code> file beside its <code>compose.yaml</code> and run
+            <code>docker compose up -d</code>.
+            <a href="https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#pairing-a-gpu-machine" target="_blank" rel="noopener">What that opens</a></p>
+          <p class="notice" id="pair-ingress" hidden><strong>Open the add-on's port first.</strong> It is closed by default, so
+            no agent can reach the broker. In Home Assistant, open the add-on's <strong>Configuration</strong>, and under
+            <strong>Network</strong> set 8120 and save. Then check that the address above is Home Assistant's own address on
+            your network, not a remote-access one.</p>
+          <p><button type="button" class="btn" id="pair-token">Put the agent token in the command</button></p>
+          <p class="result" id="pair-status" role="status"></p>
+          <div class="snippet wrap">
             <pre tabindex="0"><code id="snippet-agent"></code></pre>
-            <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-agent" aria-label="Copy agent environment">Copy</button><span class="copy-tip" role="status"></span></span>
+            <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-agent" aria-label="Copy the agent command">Copy</button><span class="copy-tip" role="status"></span></span>
           </div>
-          <p class="meta">Set <code>IRIS_AGENT_URL</code> only when the broker cannot reach the agent at the address its
-            announcement comes from.</p>
-          <p>Or add it from <a href="#manage" data-show="add-node">Manage</a>, with no restart: it tests the agent's
-            address from the broker first (needs the operator token).</p>
+          <p class="meta">The agent token lets an agent announce itself. It is not the token services use, and not the
+            operator token; the command never holds those. Add <code>-e IRIS_AGENT_MANAGE_LABEL=1</code> to let iris start
+            and stop containers on that machine labelled <code>argus.iris.manage=true</code>.</p>
+          <p class="meta">A second card on the same machine, or an agent you run another way: add it from
+            <a href="#manage" data-show="add-node">Manage</a>, or list it under <code>nodes</code> in <code>iris.yaml</code>.
+            <a href="https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#pairing-a-gpu-machine" target="_blank" rel="noopener">If it does not show up</a></p>
         </article>
         <article class="card">
           <h2>Register an Argus service</h2>

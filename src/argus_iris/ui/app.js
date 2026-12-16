@@ -760,12 +760,6 @@ function renderSnippets() {
     `  - { id: comfyui, node: ${node}, adapter: comfyui, base_url: "http://127.0.0.1:8188", container: comfyui }`,
     `  - { id: ollama, node: ${node}, adapter: ollama, base_url: "http://127.0.0.1:11434" }`,
   ].join("\n");
-  $("#snippet-agent").textContent = [
-    "IRIS_AGENT_NODE=<a short name for this GPU, e.g. gtx1070>",
-    "IRIS_AGENT_TOKEN=<the broker's IRIS_AGENT_TOKEN>",
-    `IRIS_BROKER_URL=${broker}`,
-    "IRIS_AGENT_MANAGE_LABEL=1   # optional: allow containers labelled argus.iris.manage=true",
-  ].join("\n");
 }
 renderSnippets();
 

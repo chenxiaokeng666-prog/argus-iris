@@ -20,10 +20,13 @@ A broker started with `IRIS_ZEROCONF=1` on a LAN address advertises itself, and 
 offers it without a typed URL ([operating.md](operating.md)).
 
 Home Assistant must be able to reach the broker's port (8120). The standalone install listens on `127.0.0.1` only,
-so nothing off that machine reaches it: when Home Assistant is on another machine, set `IRIS_BIND` to the broker
-machine's LAN address in an `.env` file beside `compose.yaml` and run `docker compose up -d` again. Anyone who can
+so nothing off that machine reaches it: when Home Assistant is on another machine, set `IRIS_BIND=0.0.0.0`
+in an `.env` file beside `compose.yaml` and run `docker compose up -d` again. Anyone who can
 reach that port can read your GPU state, and needs the token to change anything. Below, replace `BROKER` with the broker's host name or IP, and `gpu0` with your node's name
 (it is `gpu0` in the standalone install, and shown on the dashboard's GPUs tab).
+
+To add a GPU machine to the broker, open its dashboard's **Connect** tab and copy the one command under **Add a GPU
+host** ([operating.md](operating.md#pairing-a-gpu-machine)).
 
 ## Sensors
 
