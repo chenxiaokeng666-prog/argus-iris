@@ -46,7 +46,7 @@ from pydantic import BaseModel, Field, ValidationError
 import argus_iris
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
 from argus_iris.broker.advertise import Advertisement, Advertiser
-from argus_iris.broker.caller_token import ensure_caller_token
+from argus_iris.broker.caller_token import NoAgentToken, ensure_caller_token, pairing_token
 from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, ingress, load_config, report_only
 from argus_iris.broker.leases import LeaseConflict, LeaseRecord
 from argus_iris.broker.policy import Policy, load_policy
@@ -197,6 +197,13 @@ class ProbeRequest(BaseModel):
 
     url: str = Field(max_length=2000)
     timeout_s: float = Field(3.0, gt=0, le=10)
+
+
+class PairingReply(BaseModel):
+    """``POST /operator/pairing``: the agent token this broker generated, or null for one set by hand."""
+
+    source: Literal["generated", "environment"]
+    token: str | None
 
 
 async def event_stream(
@@ -621,6 +628,20 @@ def create_app(
         before saving a service (its base_url plus health_path) or a node (its agent_url plus /health)."""
         check_operator(authorization)
         return await probe(req.url, broker.client, timeout_s=req.timeout_s)
+
+    @app.post("/operator/pairing", response_model=PairingReply)
+    async def operator_pairing(response: Response, authorization: str | None = Header(default=None)) -> PairingReply:
+        """The agent token for the dashboard's pairing command (ADR-0019), made now on a broker that generates its
+        tokens and has none. One set by hand is not shown: ``token`` is null. 409 when no agent could announce."""
+        check_operator(authorization)
+        if not config.register_nodes:
+            raise HTTPException(409, "this broker does not take announced nodes (register_nodes: false)")
+        try:
+            found = pairing_token(config)
+        except NoAgentToken as exc:
+            raise HTTPException(409, str(exc)) from exc
+        response.headers["Cache-Control"] = "no-store"
+        return PairingReply(source=found.source, token=found.token)
 
     @app.get("/tenants", response_model=list[TenantManifest])
     async def tenants() -> list[TenantManifest]:

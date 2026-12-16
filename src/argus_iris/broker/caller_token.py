@@ -13,6 +13,10 @@ broker reads it from its broker-only file (ADR-0011). A standalone install has n
 * ``argus-iris token`` prints it (``--operator`` the operator token) (``docker compose exec broker argus-iris token``). The log says where it is, never
   what it is.
 
+The agent token (``agent_token_env``) is made only when an operator asks for a pairing command
+(``POST /operator/pairing``, :func:`pairing_token`, ADR-0019), in ``<state_dir>/agent-token``. A start reads it back and
+never makes it, so a broker nobody paired an agent with has none and takes no announcements.
+
 A file that another user owns, or that anyone else may read, is refused: the broker logs why and starts with the
 routes closed, as with no token at all.
 """
@@ -23,6 +27,7 @@ import os
 import secrets
 import stat
 from pathlib import Path
+from typing import Literal, NamedTuple
 
 import structlog
 
@@ -33,17 +38,34 @@ log = structlog.get_logger(__name__)
 GENERATE_ENV = "IRIS_GENERATE_CALLER_TOKEN"
 TOKEN_FILE = "caller-token"
 OPERATOR_TOKEN_FILE = "operator-token"
+AGENT_TOKEN_FILE = "agent-token"
 
 
 class TokenFileRefused(RuntimeError):
     """The token file exists but is not one the broker may trust."""
 
 
+class NoAgentToken(RuntimeError):
+    """The broker has no agent token and may not make one, so no agent can announce itself to it."""
+
+
+class PairingToken(NamedTuple):
+    """The agent token for a pairing command. ``token`` is ``None`` when it came from the environment or a token file:
+    that one is never shown."""
+
+    source: Literal["generated", "environment"]
+    token: str | None
+
+
+def _state_file(config: BrokerConfig, name: str) -> Path | None:
+    state_dir = os.environ.get("IRIS_STATE_DIR") or config.state_dir
+    return Path(state_dir) / name if state_dir else None
+
+
 def token_path(config: BrokerConfig, *, operator: bool = False) -> Path | None:
     """Where a generated token lives: ``<state_dir>/caller-token`` (``operator-token``), or ``None`` with no state
     directory."""
-    state_dir = os.environ.get("IRIS_STATE_DIR") or config.state_dir
-    return Path(state_dir) / (OPERATOR_TOKEN_FILE if operator else TOKEN_FILE) if state_dir else None
+    return _state_file(config, OPERATOR_TOKEN_FILE if operator else TOKEN_FILE)
 
 
 def read_token(path: Path) -> str | None:
@@ -92,6 +114,7 @@ def ensure_caller_token(config: BrokerConfig) -> str | None:
     if os.environ.get(GENERATE_ENV) != "1":
         return None
     _ensure(config, config.operator_token_env, operator=True)
+    _read_agent_token(config)
     return _ensure(config, config.caller_token_env, operator=False)
 
 
@@ -119,3 +142,53 @@ def _ensure(config: BrokerConfig, name: str, *, operator: bool) -> str | None:
     show = "argus-iris token --operator" if operator else "argus-iris token"
     log.info("generated_token", how=how, path=str(path), variable=name, read_it_with=show)
     return how
+
+
+def _read_agent_token(config: BrokerConfig) -> None:
+    """Put the agent token an earlier pairing made in the environment. Never makes one."""
+    name = config.agent_token_env
+    path = _state_file(config, AGENT_TOKEN_FILE)
+    if path is None or os.environ.get(name, "").strip():
+        return
+    try:
+        token = read_token(path)
+    except TokenFileRefused as exc:
+        log.warning("generated_token_refused", path=str(path), reason=str(exc), variable=name)
+        return
+    if token:
+        os.environ[name] = token
+        log.info("generated_token", how="read", path=str(path), variable=name)
+
+
+def pairing_token(config: BrokerConfig) -> PairingToken:
+    """The agent token to put in a pairing command, made now if this broker generates its tokens and has none.
+
+    Only a token this broker generated is returned: one from the environment or a token file is the operator's own
+    secret, held by agents already running, and is never shown. Raises :class:`NoAgentToken`."""
+    name = config.agent_token_env
+    path = _state_file(config, AGENT_TOKEN_FILE)
+    current = os.environ.get(name, "").strip()
+    generates = os.environ.get(GENERATE_ENV) == "1" and path is not None
+    if not generates:
+        if current:
+            return PairingToken("environment", None)
+        raise NoAgentToken(f"{name} is not set on the broker: set one, restart the broker, and give agents the same")
+    try:
+        stored = read_token(path)
+        if current:
+            same = stored is not None and secrets.compare_digest(stored.encode(), current.encode())
+            return PairingToken("generated", stored) if same else PairingToken("environment", None)
+        if stored is None:
+            try:
+                stored = _create(path)
+                log.info("generated_token", how="generated", path=str(path), variable=name)
+            except FileExistsError:  # made between our read and create: use that one
+                stored = read_token(path)
+    except (TokenFileRefused, OSError) as exc:
+        if current:
+            return PairingToken("environment", None)
+        raise NoAgentToken(f"the broker could not make an agent token: {exc}") from exc
+    if not stored:
+        raise NoAgentToken("the broker could not make an agent token: try again")
+    os.environ[name] = stored
+    return PairingToken("generated", stored)
