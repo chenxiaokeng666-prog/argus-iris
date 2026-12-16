@@ -21,6 +21,13 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was 0.19). Cortex's lease clients since 0.20 send the broker token over plain
   `http://` only to loopback or a host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
 
+### Fixed
+
+- The Octopus render step (`.octopus/scripts/render-config.sh`) wrote the config `root:root`, mode 640, which the image's
+  user (uid 8120, non-root since 0.3.0) cannot read: the step's own `check` failed with `Permission denied:
+  '/cfg/iris.yaml.next'`, so no broker upgraded from 0.2.x through Octopus. The deploy directory and its config and
+  policy files, `.next` and live, are now group `IRIS_SECRETS_GID` (8120), like `broker.env`.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
