@@ -64,6 +64,12 @@ MAX_WAIT_S = 60.0  # longest a GET /leases/{id} is held; the client asks for 20 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
 
+class NodeApproval(BaseModel):
+    """An operator's approval of an announced node: for the agent URL they saw, not whichever holds the name now."""
+
+    agent_url: str
+
+
 class NodeAnnouncement(BaseModel):
     """An agent's ``POST /nodes``: its node name, and where the broker reaches it (else the address it called from)."""
 
@@ -588,6 +594,23 @@ def create_app(
             raise HTTPException(404, f"no operator node {name!r}")
         broker.reconcile()
         return {"node": name, "removed": True}
+
+    @app.post("/operator/nodes/{name}/approve")
+    async def approve_node(name: str, body: NodeApproval, authorization: str | None = Header(default=None)) -> dict:
+        """Let an announced node's services have their tenants' admin tokens (ADR-0021). ``agent_url`` is the address
+        the operator saw: 409 when the node is at another now, or was not announced; 404 for an unknown one."""
+        check_operator(authorization)
+        try:
+            changed = broker.registry.approve_node(name, body.agent_url)
+        except KeyError:
+            raise HTTPException(404, f"no announced node {name!r}") from None
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistrationError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if changed:
+            broker.reconcile()
+        return {"node": name, "approved": True, "changed": changed}
 
     @app.put("/operator/services/{service_id}")
     async def put_operator_service(

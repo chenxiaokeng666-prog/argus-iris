@@ -42,5 +42,6 @@ The records below were backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs (
 | [0018](0018-the-broker-advertises-itself-over-zeroconf-only-when-asked.md) | The broker advertises itself over zeroconf only when asked, never on loopback, and never with a token | proposed | 2026-12-16 |
 | [0019](0019-the-operator-pairs-an-agent-with-one-command.md) | An operator pairs an agent with one command, which holds a generated agent token and never one set by hand | proposed | 2026-12-16 |
 | [0020](0020-forgetting-an-announced-node-takes-the-operator-token.md) | Forgetting an announced node takes the operator token | accepted | 2026-12-16 |
+| [0021](0021-an-operator-approves-an-announced-node-before-it-gets-admin-tokens.md) | An operator approves an announced node before it gets any tenant's admin token | accepted | 2026-12-16 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.
