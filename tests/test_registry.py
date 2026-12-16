@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,7 @@ from argus_cortex.gpu_wire import TenantManifest
 from fastapi.testclient import TestClient
 
 from argus_iris.broker.config import BrokerConfig, RegisteredService
-from argus_iris.broker.registry import NodeConflict, RegistrationError, Registry, _same_id
+from argus_iris.broker.registry import NodeConflict, OperatorConflict, RegistrationError, Registry, _same_id
 from argus_iris.broker.state import Broker
 from argus_iris.models import ContainerEntry, GpuInfo, NodeSnapshot, PortMap
 from argus_iris.server.app import create_app
@@ -597,6 +598,7 @@ def test_a_token_less_renewal_keeps_admin_auth() -> None:
 def test_a_lapsed_announced_node_gets_no_admin_token() -> None:
     reg, clock = registry(services=[], registration_ttl_s=300)
     assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "added"
+    assert reg.approve_node("gtx1070", "http://192.0.2.12:9110")
     reg.register(ECHO, token="echo-admin")
     reg.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
     reg.reconcile()
@@ -621,6 +623,7 @@ def test_an_announced_node_cannot_be_moved_to_another_agent_url() -> None:
     partition) does not free the name either: only an operator's forget does (ADR-0012)."""
     reg, clock = registry(services=[], registration_ttl_s=300)
     assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "added"
+    assert reg.approve_node("gtx1070", "http://192.0.2.12:9110")
     reg.register(ECHO, token="echo-admin")
     reg.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
     reg.reconcile()
@@ -652,6 +655,95 @@ def test_an_announced_node_cannot_be_moved_to_another_agent_url() -> None:
         reg.announce("gtx1070", "http://192.0.2.12:9110")
     # The same agent may still say its GPU index changed.
     assert reg.announce("gtx1070", "http://198.51.100.7:9110", gpu=1) == "changed"
+
+
+def test_an_announced_node_gets_no_admin_token_until_an_operator_approves_it(tmp_path: Path) -> None:
+    """ADR-0021: the agent token is shared and an inventory is the agent's own word, so a node that names a tenant's
+    container gets that tenant's admin token only once an operator approved it, at the address they saw."""
+    here = "http://192.0.2.12:9110"
+    reg, clock = registry(tmp_path, services=[])
+    assert reg.announce("gtx1070", here) == "added"
+    reg.register(ECHO, token="echo-admin")
+    for node in ("rtx4060", "gtx1070"):
+        reg.observe(node, [entry("argus-echo-xtts", (8141, 8141))])
+
+    def sent() -> dict[str, bool]:
+        reg.reconcile()
+        return {s.node: bool(s.headers()) for s in reg.services}
+
+    def approved() -> bool:
+        return next(n for n in reg.describe_nodes() if n["name"] == "gtx1070")["approved"]
+
+    assert sent() == {"rtx4060": True, "gtx1070": False}  # placed and read either way; a configured node needs none
+    assert not approved()
+    assert reg.announce("gtx1070", here) == "renewed" and reg.announce("gtx1070", here, gpu=1) == "changed"
+    assert not sent()["gtx1070"]  # announcing again, however, approves nothing
+
+    with pytest.raises(OperatorConflict, match="192.0.2.12"):
+        reg.approve_node("gtx1070", "http://198.51.100.7:9110")  # not the address the operator saw
+    assert not sent()["gtx1070"]
+    assert reg.approve_node("gtx1070", here + "/") and not reg.approve_node("gtx1070", here)
+    assert sent()["gtx1070"] and approved()
+    again = Registry(BrokerConfig.model_validate({**CONFIG, "services": []}), state_dir=tmp_path, clock=clock)
+    again.load()
+    assert again.node_approved("gtx1070")  # saved when approved, not only with the next change
+
+    # It stands over a GPU change and a restart, and ends with the node.
+    assert reg.announce("gtx1070", here, gpu=0) == "changed" and sent()["gtx1070"]
+    again.load()
+    assert again.node_approved("gtx1070")
+    assert reg.forget_node("gtx1070") and reg.announce("gtx1070", here) == "added"
+    assert not reg.node_approved("gtx1070")
+    again.load()
+    assert not again.node_approved("gtx1070")
+
+
+def test_nodes_saved_before_approvals_existed_stay_approved(tmp_path: Path) -> None:
+    """An upgrade must not take admin tokens from a fleet that already had them (ADR-0021)."""
+    reg, clock = registry(tmp_path)
+    reg.announce("gtx1070", "http://192.0.2.12:9110")
+    for saved, want in ((None, True), (False, False), ("yes", False)):
+        data = json.loads(reg.path.read_text())
+        row = data["nodes"]["gtx1070"]
+        row.pop("approved") if saved is None else row.update(approved=saved)
+        (old := tmp_path / f"{saved}").mkdir()
+        (old / "registrations.json").write_text(json.dumps(data))
+        again = Registry(BrokerConfig.model_validate(CONFIG), state_dir=old, clock=clock)
+        again.load()
+        assert again.node_approved("gtx1070") is want
+
+
+def test_only_the_operator_token_approves_a_node(api, monkeypatch) -> None:
+    client, broker = api
+    url, body = "/operator/nodes/gtx1070/approve", {"agent_url": "http://192.0.2.12:9110"}
+    assert client.post(url, json=body, headers=OPERATOR).status_code == 404  # nothing announced yet
+    r = client.post("/nodes", json={"name": "gtx1070", **body}, headers={"Authorization": f"Bearer {AGENT}"})
+    assert r.status_code == 200
+    for token in (CALLER, AGENT):
+        assert client.post(url, json=body, headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert client.post(url, json={}, headers=OPERATOR).status_code == 422  # it has to say which address
+    r = client.post(url, json={"agent_url": "http://198.51.100.7:9110"}, headers=OPERATOR)
+    assert r.status_code == 409 and not broker.registry.node_approved("gtx1070")
+    r = client.post("/operator/nodes/rtx4060/approve", json=body, headers=OPERATOR)
+    assert r.status_code == 409  # configured: nothing to approve
+    broker.registry.register(ECHO, token="echo-admin")
+    broker.registry.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    broker.reconcile()
+    xtts = next(s for s in broker.registry.services if s.node == "gtx1070" and s.resident == "xtts")
+    assert xtts.headers() == {}
+    assert client.post(url, json=body, headers=OPERATOR).json()["changed"] is True
+    assert xtts.headers() == {"Authorization": "Bearer echo-admin"}  # at once, not at the next poll
+    assert client.post(url, json=body, headers=OPERATOR).json()["changed"] is False
+    assert {n["name"]: n["approved"] for n in client.get("/registry").json()["nodes"]}["gtx1070"]
+    monkeypatch.delenv("IRIS_OPERATOR_TOKEN")
+    assert client.post(url, json=body, headers=OPERATOR).status_code == 403
+
+
+@pytest.mark.parametrize("url", ["http://192.0.2.12\n.example:9110", "http://192.0.2.12 .example:9110"])
+def test_an_agent_url_an_operator_could_misread_is_refused(url: str) -> None:
+    reg, _ = registry()
+    with pytest.raises(RegistrationError, match="spaces or control"):
+        reg.announce("gtx1070", url)
 
 
 def test_moving_a_live_node_is_a_409_on_the_route(api) -> None:
