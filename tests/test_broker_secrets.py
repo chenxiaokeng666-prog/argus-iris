@@ -164,3 +164,19 @@ def test_a_deploy_given_no_token_leaves_broker_env_alone(deploy) -> None:
 
     assert env_file.read_text() == "ARGUS_GPU_BROKER_TOKEN=one\n"
     assert "--force-recreate" not in calls
+
+
+def test_a_deploy_given_some_tokens_keeps_the_others(deploy) -> None:
+    """A step that exports one token must not take the others from the broker, nor a line someone added by hand."""
+    run, env_file = deploy
+    run(ARGUS_GPU_BROKER_TOKEN="caller", IRIS_OPERATOR_TOKEN="operator", IRIS_AGENT_TOKEN="agent")
+    env_file.write_text(env_file.read_text() + "# the workshop's ComfyUI\nCOMFY_TOKEN=comfy\n")
+
+    calls = run(IRIS_AGENT_TOKEN="agent-2")
+    kept = "ARGUS_GPU_BROKER_TOKEN=caller\nIRIS_OPERATOR_TOKEN=operator\nIRIS_AGENT_TOKEN=agent-2\n"
+    assert env_file.read_text() == kept + "# the workshop's ComfyUI\nCOMFY_TOKEN=comfy\n"
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o640
+    assert "--force-recreate" in calls
+    assert not any(secret in calls for secret in ("agent-2", "operator\n", "comfy"))
+    # The same run again changes nothing, so the broker is not restarted.
+    assert "--force-recreate" not in run(IRIS_AGENT_TOKEN="agent-2")

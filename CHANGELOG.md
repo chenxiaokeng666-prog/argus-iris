@@ -37,6 +37,15 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   included, even after the tab's operator token was cleared; such a page now loads fresh. The page also closes its
   event stream when left, so kept pages no longer hold the browser's few connections to the broker. Found by the new
   Bombadil run (#110).
+- **Security:** a tenant registered again with different residents no longer passes the admin tokens it already held to
+  the new ones. Any holder of the shared caller token could register under a tenant's name and have iris send that
+  tenant's token to a container of their choice. A token sent with an earlier manifest now goes only to the container
+  that sent it, and a container whose process sent none gets none instead of another instance's.
+- **Security:** the standalone agent listens on 127.0.0.1 whatever `IRIS_BIND` says. It followed the broker onto the LAN,
+  which exposed a root-equivalent service and broke `iris.yaml`'s `agent_url`. The compose file no longer says a `:ro`
+  Docker socket prevents actions: it does not (the missing `IRIS_AGENT_TOKEN` does).
+- `deploy-broker.sh` given only some of the tokens keeps the others in `broker.env` instead of dropping them. Removing a
+  token now means deleting its line.
 - `deploy-broker.sh` writes `IRIS_OPERATOR_TOKEN` to `broker.env` with the other tokens, so a fleet deployed with it
   gets a working Manage tab (#149). Run with no token at all, it leaves `broker.env` as it is instead of emptying it.
 

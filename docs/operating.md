@@ -83,8 +83,8 @@ sudo -E .octopus/scripts/deploy-broker.sh
 
 `render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
 `deploy-broker.sh`. Tokens can be exported with the rest: `deploy-broker.sh` writes the ones it is given to
-`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Run without any,
-it leaves that file as it is. On each GPU host:
+`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Tokens it is not
+given stay in that file as they are: to remove one, delete its line and restart the broker. On each GPU host:
 
 ```bash
 IRIS_TAG=0.3.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
@@ -109,7 +109,9 @@ startup (`POST /tenants`) and renews it every five minutes. Older clients regist
 (by name, else compose service): the node is that agent's, and `base_url` is that agent's host plus the container's
 published port (the resident's `port` picks one when it publishes several). The caller's own host is never used. A
 resident with `admin_auth` is called with the admin token the client sent (`X-Argus-Admin-Token`, from its
-`ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. `iris.yaml` entries win:
+`ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. When a tenant registers
+a manifest with different residents, tokens sent with the earlier one go only to the containers that sent them, until
+each registers again. `iris.yaml` entries win:
 a resident whose container a configured service already reads is left to it. `GET /services` lists every service with
 its origin, and `GET /registry` shows each tenant's residents and where they landed or why not (the dashboard's
 Services view).

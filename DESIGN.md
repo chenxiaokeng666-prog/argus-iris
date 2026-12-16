@@ -280,7 +280,12 @@ container on their hosts (`inventory` in the snapshot, with compose labels and p
 the node whose agent has its container, at that node's host and the container's published port (`port` disambiguates).
 The caller's host is never trusted, so a registration cannot point the broker, or a token, anywhere but a node. The
 admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-Token`) and goes only to that tenant's
-services. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
+services. The caller token is shared and the container id (`X-Argus-Container-Id`) is the caller's word, so neither
+proves who is registering. What holds instead: a token goes only where its own sender's registration pointed it. A
+process that registered from a container gets its own token there or none, and a manifest that changes the tenant's
+residents inherits no token from the one before (an earlier sender's still goes to that sender's own container). So a
+caller using another tenant's name can disturb that tenant's services, but cannot have its token sent to a container of
+the caller's choosing. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
 registration; its services stay while their containers exist, since iris may have stopped them, and go when the
 container is removed. Agents announce themselves the same way (`POST /nodes`, with the agent token), so a new GPU host
 needs no broker config. An announcement cannot move a known node to another URL, lapsed or not (409): the node's
