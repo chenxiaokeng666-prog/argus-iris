@@ -13,9 +13,9 @@
 # go in a .env file beside this one, which compose reads for the ${...} below.
 #
 # Both containers use the host's network, so "localhost" in iris.yaml is this machine: an Ollama or ComfyUI listening on
-# 127.0.0.1 is reachable as it is. Both listen on 127.0.0.1 only. Reaching the agent's port is host access (it holds the
-# Docker socket), so read SECURITY.md before setting IRIS_BIND=0.0.0.0
-# to open both to your network. (One LAN address would cut the broker off from the agent iris.yaml has at 127.0.0.1.)
+# 127.0.0.1 is reachable as it is. Both listen on 127.0.0.1 only. IRIS_BIND=0.0.0.0 opens the broker to your network, and
+# only the broker: the agent holds the Docker socket, which is root on this machine, so it always stays on 127.0.0.1,
+# where iris.yaml has it. Read SECURITY.md before setting it.
 #
 # Needs an NVIDIA GPU, its driver and the NVIDIA Container Toolkit (Linux), or Docker Desktop with the WSL 2 backend
 # and host networking turned on (Windows). README.md "Platforms" says what each OS gets.
@@ -55,14 +55,17 @@ services:
     command: ["argus-iris", "agent"]
     user: root                    # it reads the Docker socket, whose group differs from host to host
     restart: unless-stopped
-    network_mode: host  # nosemgrep: compose-loopback listens on ${IRIS_BIND:-127.0.0.1}, not every interface
+    network_mode: host  # nosemgrep: compose-loopback listens on 127.0.0.1, not every interface
     pid: host                     # NVML reports host PIDs
     cgroup: host                  # to map a GPU process to its container
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro   # container names for GPU processes; read-only: no actions
+      # Names the containers GPU processes run in. Holding the socket is root on this machine, and mounting it `:ro`
+      # would not change that: it protects the file, not the Docker API behind it. What keeps the agent from acting is
+      # the agent: it starts and stops nothing without an IRIS_AGENT_TOKEN, and none is set here.
+      - /var/run/docker.sock:/var/run/docker.sock
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
     environment:
-      IRIS_AGENT_HOST: ${IRIS_BIND:-127.0.0.1}
+      IRIS_AGENT_HOST: 127.0.0.1  # never IRIS_BIND; iris.yaml's agent_url is this address too
       IRIS_AGENT_PORT: ${IRIS_AGENT_PORT:-9110}
       IRIS_AGENT_NODE: gpu0       # must match the node name in iris.yaml
       IRIS_AGENT_GPU: "0"         # only for self-announcing; this agent samples every GPU on the host
