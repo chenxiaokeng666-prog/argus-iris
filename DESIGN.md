@@ -291,7 +291,8 @@ registration; its services stay while their containers exist, since iris may hav
 container is removed. Agents announce themselves the same way (`POST /nodes`, with the agent token), so a new GPU host
 needs no broker config. An announcement cannot move a known node to another URL, lapsed or not (409): the node's
 services and their admin tokens would follow it, and the shared agent token does not say it is the same agent. An
-operator forgets it first (`DELETE /nodes/{name}`, operator token; ADR-0012, ADR-0020).
+operator forgets it first (`DELETE /nodes/{name}`, operator token; ADR-0012, ADR-0020). Nor does that token vouch for a
+new node, whose inventory is its own word: its services get no admin token until an operator approves it (ADR-0021).
 Starting a registered container still needs that host's consent: its agent's allowlist, or the
 `argus.iris.manage` label where the agent opted in to it (`IRIS_AGENT_MANAGE_LABEL`).
 
@@ -334,6 +335,7 @@ broker they are refused with 403 (ADR-0013).
 | `GET` | `/services`, `/registry` | Every service with its origin (`config` or `tenant`); registered tenants with where each resident landed or why not, and nodes with theirs. |
 | `POST` | `/nodes` | An agent announces its node (agent token). `DELETE /nodes/{name}` forgets an announced one (operator token). |
 | `GET`, `PUT`, `DELETE` | `/operator`, `/operator/nodes/{name}`, `/operator/services/{id}` | Services and nodes an operator adds (operator token, not the caller's; ADR-0015). Kept in the state directory; the config file wins. |
+| `POST` | `/operator/nodes/{name}/approve` | Let an announced node's services have their tenants' admin tokens (operator token; ADR-0021). Body: the `agent_url` being approved. |
 | `POST` | `/operator/probe` | Whether the broker reaches a URL (name, TCP, HTTP), with what to try for the step that fails (operator token). |
 | `GET` | `/directory`, `/directory/{peer}`, `/directory/sd` | Service directory (#48): containers labelled `argus.peer` with URL and health; peer lookup (caller token); Prometheus http_sd. |
 | `GET` | `/nodes`, `/residents`, `/queue`, `/stats` | State for the dashboard and for operators. |
