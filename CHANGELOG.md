@@ -4,6 +4,13 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Changed
+
+- Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was 0.19). Cortex's lease clients since 0.20 send the broker token over plain
+  `http://` only to loopback or a host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - One command pairs a GPU machine with the broker (#158, ADR-0019). The dashboard's **Connect → Add a GPU host** fills in
@@ -47,6 +54,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   Bombadil run (#110).
 - `deploy-broker.sh` writes `IRIS_OPERATOR_TOKEN` to `broker.env` with the other tokens, so a fleet deployed with it
   gets a working Manage tab (#149). Run with no token at all, it leaves `broker.env` as it is instead of emptying it.
+
+### Removed
+
+- Python 3.11 (#167). 3.12 is the minimum, and the image now runs 3.13. A host that runs the agent or the broker
+  without Docker on 3.11 has to upgrade Python before it upgrades argus-iris.
 
 ### Changed
 
