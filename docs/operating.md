@@ -132,13 +132,30 @@ lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often wit
 announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). `/registry` shows the last refused
 announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the operator token
 (`IRIS_OPERATOR_TOKEN`, ADR-0020); without one, stop the broker and remove the node from `registrations.json`.
+
+**Approve a new node before its services need an admin token** ([ADR-0021](adr/0021-an-operator-approves-an-announced-node-before-it-gets-admin-tokens.md)). An
+announced node is polled and takes leases at once, but iris withholds tenants' admin tokens from it, so warm and evict
+fail on services with `admin_auth`. Check its address under **Services** on the dashboard and press **Approve**, or:
+
+```bash
+curl -X POST -H "Authorization: Bearer $IRIS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
+  -d '{"agent_url": "http://192.0.2.12:9110"}' http://rtx3090:8120/operator/nodes/gtx1070/approve
+```
+
+A forgotten node needs approving again if it comes back. Nodes in `iris.yaml` or added from Manage need no approval, and
+neither do nodes announced before the broker had approvals. Without an operator token, list the node in `iris.yaml`.
+Approvals are kept in `$IRIS_STATE_DIR/registrations.json`: a broker run without a state directory forgets them when it
+restarts, so put its nodes in `iris.yaml`. After a rollback to 0.4.0 and back, nodes nobody approved count as approved
+again (0.4.0 does not keep the mark): check the list.
+
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
 ### Pairing a GPU machine
 
 The dashboard's **Connect** tab has one command under **Add a GPU host** ([ADR-0019](adr/0019-the-operator-pairs-an-agent-with-one-command.md)).
 Run it on the GPU machine: it starts the agent in Docker with this broker's address, a node name and the agent token,
-and the node appears on the GPUs tab within a minute.
+and the node appears on the GPUs tab within a minute. If it will run services with an admin token, then press **Approve**
+for it under **Services**.
 
 - **The agent token** goes into the command only when you press the button for it, which needs the operator token. A
   broker that generates its tokens (`IRIS_GENERATE_CALLER_TOKEN=1`) makes the agent token at that moment and keeps it in
@@ -294,9 +311,9 @@ can never free (pins, unmanaged processes, unloaded residues) leaves less room t
 under `crowded_out`.
 It updates live from `/events`. **Services** (`/ui/#services`) lists every service with where it came from, how iris
 reaches it and whether its agent will start it, each registered tenant with where its residents landed (or why not),
-and every node, with Forget for registrations and announced nodes. **Connect** (`/ui/#connect`) has the settings to copy
+and every node, with Forget for registrations and announced nodes, and Approve for a new one. **Connect** (`/ui/#connect`) has the settings to copy
 for a new service, and the command that pairs a new GPU host. To warm, evict or forget a registration from the page,
-enter `ARGUS_GPU_BROKER_TOKEN` under "Broker token". Forgetting a node asks for `IRIS_OPERATOR_TOKEN`. Each is kept in
+enter `ARGUS_GPU_BROKER_TOKEN` under "Broker token". Forgetting or approving a node asks for `IRIS_OPERATOR_TOKEN`. Each is kept in
 that tab's session storage only.
 
 
