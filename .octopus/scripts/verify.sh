@@ -6,7 +6,8 @@ source "$(dirname "$0")/lib.sh"
 
 env_name=$(var IRIS_ENV)
 port=$(var IRIS_PORT "$([ "$env_name" = staging ] && echo 8121 || echo 8120)")
-url="http://$(local_ip):$port"
+# Staging publishes on loopback only (deploy/broker.staging.compose.yaml). Production follows HOST_IP.
+if [ "$env_name" = staging ]; then url="http://127.0.0.1:$port"; else url="http://$(local_ip):$port"; fi
 tag=""
 if [ "$(var IRIS_SKIP_VERSION "")" != 1 ]; then tag=$(var IRIS_TAG); fi
 
