@@ -155,3 +155,9 @@ def test_sync_copies_the_map_and_records_the_commit(tmp_path: Path) -> None:
     sync_brand.sync(cortex, repo)
     assert not (repo / sync_brand.DEST / "notes.txt").exists()
     assert sync_brand.check(repo) == []
+
+
+def test_a_drive_relative_path_is_not_placed(tmp_path: Path) -> None:
+    assert sync_brand._placed(tmp_path, "C:evil.txt") is None
+    assert sync_brand._placed(tmp_path, "C:/evil.txt") is None
+    assert sync_brand._placed(tmp_path, "icon.svg") == tmp_path / "icon.svg"
