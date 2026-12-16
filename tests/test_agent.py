@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import structlog
 from argus_cortex.service import ServiceHealth
 from fastapi.testclient import TestClient
 
@@ -333,6 +334,19 @@ async def test_announce_posts_node_with_agent_token(host) -> None:
     req = seen[0]
     assert req.url == "http://broker:8120/nodes" and req.headers["authorization"] == f"Bearer {TOKEN}"
     assert json.loads(req.content) == {"name": "rtx3090", "agent_url": None, "port": 9110, "gpu": 0}
+
+
+async def test_a_timed_out_announce_says_so_in_the_log(host) -> None:
+    agent = make_agent(host, FakeDocker())
+    agent.settings = dataclasses.replace(agent.settings, broker_url="http://broker:8120")
+
+    def firewall(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("")  # what httpx raises: no text
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(firewall)) as client:
+        with structlog.testing.capture_logs() as logs:
+            assert not await agent.announce(client)
+    assert logs[0]["event"] == "announce_failed" and "ConnectTimeout" in logs[0]["error"]
 
 
 def test_a_failing_announce_is_retried_and_never_breaks_shutdown(host, monkeypatch) -> None:

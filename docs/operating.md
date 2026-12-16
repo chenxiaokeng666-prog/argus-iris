@@ -132,6 +132,34 @@ announcement on the node (`refused`: its URL, when, how many since), until the n
 (`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
+### Pairing a GPU machine
+
+The dashboard's **Connect** tab has one command under **Add a GPU host** ([ADR-0019](adr/0019-the-operator-pairs-an-agent-with-one-command.md)).
+Run it on the GPU machine: it starts the agent in Docker with this broker's address, a node name and the agent token,
+and the node appears on the GPUs tab within a minute.
+
+- **The agent token** goes into the command only when you press the button for it, which needs the operator token. A
+  broker that generates its tokens (`IRIS_GENERATE_CALLER_TOKEN=1`) makes the agent token at that moment and keeps it in
+  `<state_dir>/agent-token`, mode 600. An agent token you set yourself (`IRIS_AGENT_TOKEN`) is never shown: paste it in.
+- **The broker must be reachable from the GPU machine.** A standalone broker listens on `127.0.0.1`. Put
+  `IRIS_BIND=0.0.0.0` in the `.env` file beside `compose.yaml` and run `docker compose up -d`. A single LAN address does
+  not work there: `iris.yaml` reaches the local agent at `127.0.0.1`. This opens the broker (8120) and the local agent
+  (9110) to your network. Anyone there can read both; changing anything still needs a token. The Home Assistant
+  add-on's port 8120 is closed until you set it under the add-on's **Configuration → Network**.
+- **The GPU machine's port 9110 must be reachable from the broker.** The broker polls the agent there.
+
+If the node does not show up, run `docker logs iris-agent` on the GPU machine. The agent tries again every minute:
+
+| It says | Do this |
+|---|---|
+| `announce_failed` | It cannot reach the broker: check the address, the broker's bind and the firewall. |
+| `announce_refused`, 401 | The token is not this broker's agent token. Copy the command again. |
+| `announce_refused`, 403 | The broker has no agent token. Press the button on the Connect tab, or set `IRIS_AGENT_TOKEN`. |
+| `announce_refused`, 409 | Another agent holds that node name. Use another name, or forget the old node (ADR-0012). |
+| Nothing, but the node is unreachable | The broker cannot open port 9110 on the GPU machine. |
+
+To run the command again, remove the old container first: `docker rm -f iris-agent`.
+
 ### Adding services and nodes without editing the config
 
 The dashboard's **Manage** tab, or the `/operator` routes, add, change and remove services and nodes at run time ([ADR-0015](adr/0015-operators-edit-services-and-nodes-with-their-own-token.md)).
@@ -265,7 +293,7 @@ under `crowded_out`.
 It updates live from `/events`. **Services** (`/ui/#services`) lists every service with where it came from, how iris
 reaches it and whether its agent will start it, each registered tenant with where its residents landed (or why not),
 and every node, with Forget for registrations and announced nodes. **Connect** (`/ui/#connect`) has the settings to copy
-for a new service or GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
+for a new service, and the command that pairs a new GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
 token". It is kept in that tab's session storage only.
 
 
