@@ -4,6 +4,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - One command pairs a GPU machine with the broker (#158, ADR-0019). The dashboard's **Connect → Add a GPU host** fills in
