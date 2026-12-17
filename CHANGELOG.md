@@ -21,7 +21,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   `IRIS_OPERATOR_TOKEN` cannot approve: list such a node under `nodes` in `iris.yaml`. `/registry` shows `approved`.
   The approval lives in the state directory: a broker without one (no `IRIS_STATE_DIR`) loses every approval when it
   restarts, so list its nodes under `nodes` in `iris.yaml` instead. A rollback to 0.4.0 drops the record of which
-  nodes are unapproved, and they count as approved after upgrading again: check the list after one.
+  nodes are unapproved, and they count as approved after upgrading again: check the list after one. A refused Approve
+  (a 409 when the node has moved) stays on its row after the list reloads.
 - **Breaking, security:** `DELETE /nodes/{name}` (forget an announced node) needs the operator token,
   `IRIS_OPERATOR_TOKEN`, not the caller token every service holds (ADR-0020). Forgetting frees the name for another
   address, and the node's services and their tenants' admin tokens go with it, so ADR-0012 meant it to be an operator's
@@ -29,7 +30,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   A proxy that adds the tokens (`IRIS_INGRESS`, the Home Assistant add-on) must send the operator token for this route
   too, not only under `/operator`: until it does, Forget on a node answers 401 there.
 - Requires argus-cortex 0.22 (`>=0.22.0,<0.23`; was 0.19). Cortex's lease clients since 0.20 send the broker token over plain
-  `http://` only to loopback or a host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`.
+  `http://` only to loopback or a host in `ARGUS_PLAIN_HTTP_KEY_HOSTS`. `docs/operating.md` and the dashboard's Connect
+  snippet now say so, and the snippet adds the line for a plain-http broker that is not loopback.
 
 ### Fixed
 
@@ -37,17 +39,22 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   the new ones. Any holder of the shared caller token could register under a tenant's name and have iris send that
   tenant's token to a container of their choice. A token sent with an earlier manifest now goes only to the container
   that sent it (not even there on the host's network, where the new manifest could name any port of the host), and a
-  container whose process sent none gets none instead of another instance's.
+  container whose process sent none gets none instead of another instance's. Only what decides where a token goes
+  counts as different residents (names, containers, ports, `base_url`, `admin_auth`, the node of a host process):
+  instances whose manifests differ in hints such as `vram_mb` keep their tokens.
 - **Security:** the standalone agent listens on 127.0.0.1 whatever `IRIS_BIND` says. It followed the broker onto the LAN,
   which exposed a root-equivalent service and broke `iris.yaml`'s `agent_url`. The compose file no longer says a `:ro`
   Docker socket prevents actions: it does not (the missing `IRIS_AGENT_TOKEN` does).
 - `deploy-broker.sh` given only some of the tokens keeps the others in `broker.env` instead of dropping them. Removing a
-  token now means deleting its line.
-- **Security:** a lease the book forgot can be resumed only by the tenant that held it, for as long as the broker runs.
-  Another tenant's resume of that id was granted as a new lease under the old id. After a restart an unknown id still
+  token now means deleting its line. The file keeps its own order, less the lines that set a given token, and the given
+  tokens go last, so a line the script cannot recognise (a no-break space) never outlives a rotated token.
+- **Security:** a lease the book forgot can be resumed only by the tenant that held it, for 24 hours after it was
+  forgotten (then the id is pruned, as a reclaimed one is, so the book does not grow with every lease). Another tenant's resume of that id was granted as a new lease under the old id. After a restart an unknown id still
   re-attaches, as DESIGN.md says.
 - **Security:** the operator probe (ADR-0015) reads at most a capped body and stops when the reply keeps coming, so an
-  address that never ends its response no longer hangs it or fills memory. Its firewall hints put the caller-supplied
+  address that never ends its response no longer hangs it or fills memory. The cap counts bytes on the wire: it asks
+  for no compression and never inflates a body that comes compressed anyway. Deeply nested JSON and a URL httpx refuses
+  (a zero-padded IPv4) are a probe result, not a 500. The HTTP step has twice `timeout_s` in all. Its firewall hints put the caller-supplied
   `source` into the shell and PowerShell commands they suggest only when it is a valid IP address or CIDR range, and
   show a placeholder otherwise.
 - Docs: the agent's Docker socket is root-equivalent whatever the allowlist says, `CUDA_VISIBLE_DEVICES` from an NVML
@@ -56,7 +63,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - The Octopus render step (`.octopus/scripts/render-config.sh`) wrote the config `root:root`, mode 640, which the image's
   user (uid 8120, non-root since 0.3.0) cannot read: the step's own `check` failed with `Permission denied:
   '/cfg/iris.yaml.next'`, so no broker upgraded from 0.2.x through Octopus. The deploy directory and its config and
-  policy files, `.next` and live, are now group `IRIS_SECRETS_GID` (8120), like `broker.env`.
+  policy files, `.next` and live, are now group `IRIS_SECRETS_GID` (8120), like `broker.env`. The deploy directory is
+  not (it holds `secrets/`): the check mounts the four files one by one.
 
 ## [0.4.0] - 2026-12-16
 

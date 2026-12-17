@@ -180,7 +180,9 @@
           <h2>Register an Argus service</h2>
           <p class="meta">Optional: for services built on the argus-cortex client, which register themselves.</p>
           <ol class="steps">
-            <li>Give the service its broker URL and token. With argus-cortex 0.15 that is all: the client finds
+            <li>Give the service its broker URL and token; with argus-cortex 0.20 or later and a plain
+              <code>http://</code> broker that is not on the same host, also allow it in
+              <code>ARGUS_PLAIN_HTTP_KEY_HOSTS</code>, or the client never sends its token. The client then finds
               <code>gpu-tenant.yaml</code>, registers it at startup and renews it.</li>
           </ol>
           <div class="snippet">

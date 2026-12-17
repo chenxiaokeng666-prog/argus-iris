@@ -181,18 +181,20 @@ def _checker_step_problems(
 
 
 def test_dh_shared_runs_only_the_pinned_vendored_checker() -> None:
-    job = _load(WORKFLOWS / "ci.yml")["jobs"]["dh-shared"]
+    ci = _load(WORKFLOWS / "ci.yml")
+    job = ci["jobs"]["dh-shared"]
     run = _runs(job)
     assert "curl" not in run and "wget" not in run, "the checker must not be fetched at run time"
     pinned = job["env"]["DH_SHARED_CHECKER_SHA256"]
     assert hashlib.sha256((ROOT / CHECKER).read_bytes()).hexdigest() == pinned, (
         "re-sync: update DH_SHARED_CHECKER_SHA256"
     )
-    assert _checker_step_problems(job) == []
+    assert _checker_step_problems(job, workflow=ci) == []
 
 
 def test_brand_runs_only_the_pinned_checker() -> None:
-    job = _load(WORKFLOWS / "ci.yml")["jobs"]["brand"]
+    ci = _load(WORKFLOWS / "ci.yml")
+    job = ci["jobs"]["brand"]
     run = _runs(job)
     assert "curl" not in run and "wget" not in run, "the checker must not be fetched at run time"
     assert 'python3 "$checker" --check .' in run
@@ -201,7 +203,9 @@ def test_brand_runs_only_the_pinned_checker() -> None:
         "re-sync: update BRAND_CHECKER_SHA256"
     )
     assert (
-        _checker_step_problems(job, checker=BRAND_CHECKER, pin="BRAND_CHECKER_SHA256", invoke='python3 "$checker"')
+        _checker_step_problems(
+            job, checker=BRAND_CHECKER, pin="BRAND_CHECKER_SHA256", invoke='python3 "$checker"', workflow=ci
+        )
         == []
     )
 

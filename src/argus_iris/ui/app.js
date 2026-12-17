@@ -507,6 +507,9 @@ function renderRegistry() {
       btn.addEventListener("click", () => forget(`nodes/${encodeURIComponent(n.name)}`, `node:${n.name}`, btn, cell,
         `Forget node ${n.name}?`, "iris stops polling it and its services. If its agent is still running it announces itself again within a minute.", "operator"));
       cell.append(btn);
+      // Kept across the reload approveNode does, so a 409 (the node moved) stays beside the new address it names.
+      const prev = lastResult.get(`node:${n.name}`);
+      if (prev) cell.append(prev.cloneNode(true));
     }
     const st = nodes.get(n.name);
     return el("tr", {},
@@ -766,8 +769,13 @@ document.addEventListener("click", async (e) => {
 function renderSnippets() {
   const { origin, pathname } = api("");
   const broker = origin + pathname.replace(/\/+$/, ""); // a path prefix is part of the broker's address
+  // argus-cortex 0.20+ sends no token over plain http to a host that is not loopback unless it is allowed by name:
+  // without this line the service never reaches the broker and runs every lease on its fallback.
+  const { protocol, host, hostname } = new URL(broker);
+  const loopback = hostname === "localhost" || /^127\./.test(hostname) || hostname === "[::1]";
   $("#snippet-env").textContent = [
     `ARGUS_GPU_BROKER_URL=${broker}`,
+    ...(protocol === "http:" && !loopback ? ["# argus-cortex 0.20+: allow the token over plain http to this host", `ARGUS_PLAIN_HTTP_KEY_HOSTS=${host}`] : []),
     "ARGUS_GPU_BROKER_TOKEN=<the broker's ARGUS_GPU_BROKER_TOKEN>",
     "# only if its manifest has admin_auth residents (usually already set):",
     "ARGUS_ADMIN_TOKEN=<the service's own admin token>",

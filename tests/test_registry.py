@@ -501,6 +501,22 @@ def test_a_changed_manifest_cannot_move_a_host_network_containers_token_to_anoth
     assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
 
 
+def test_a_manifest_that_differs_only_in_hints_keeps_a_host_network_containers_token() -> None:
+    """Two instances of one tenant whose manifests differ only in vram_mb (version skew): not a takeover of each other."""
+
+    def sized(vram_mb: int) -> TenantManifest:
+        resident = {"name": "xtts", "adapter": "argus-http", "container": "argus-echo-xtts", "admin_auth": True}
+        return TenantManifest.model_validate(
+            {"tenant": "argus-echo", "residents": [{**resident, "port": 8141, "vram_mb": vram_mb}]}
+        )
+
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", id="a" * 64, host_network=True)])
+    reg.register(sized(2000), token="echo-admin", container_id="a" * 64)
+    reg.register(sized(2500), token="other-host", container_id="b" * 64)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+
 def test_a_token_sent_with_the_changed_manifest_reaches_its_residents() -> None:
     """The ordinary upgrade: the new release registers its new residents and sends the token along."""
     reg, _ = registry(services=[])

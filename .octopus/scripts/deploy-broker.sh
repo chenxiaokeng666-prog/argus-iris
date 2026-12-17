@@ -56,18 +56,17 @@ elif [ -n "${secrets:-}" ]; then
   next=$(mktemp "$secrets/.broker.env.XXXXXX")
   chmod 0640 "$next"; chgrp "$(var IRIS_SECRETS_GID 8120)" "$next"
   names=() kept=()
-  # A line that sets $1, however argus_cortex.settings lets it be written (indented, `export`, spaces around the `=`):
-  # its last line wins, so one missed here would outlive the token's replacement.
+  # A line that sets $1, however argus_cortex.settings lets it be written (indented, `export`, spaces around the `=`).
   sets() { printf '^[[:space:]]*(export[[:space:]]+)?(%s)[[:space:]]*=' "$1"; }
   for t in "${TOKEN_NAMES[@]}"; do
-    if [ -n "${token[$t]:-}" ]; then
-      printf '%s=%s\n' "$t" "${token[$t]}" >>"$next"; names+=("$t")
-    elif grep -E "$(sets "$t")" <<<"$old" >>"$next"; then
-      kept+=("$t")
-    fi
+    if [ -n "${token[$t]:-}" ]; then names+=("$t"); elif grep -qE "$(sets "$t")" <<<"$old"; then kept+=("$t"); fi
   done
-  known=$(IFS='|'; printf '%s' "${TOKEN_NAMES[*]}")
-  if [ -n "$old" ]; then grep -vE "$(sets "$known")" <<<"$old" >>"$next" || true; fi  # lines added by hand
+  # The old file first, in its own order, less the lines that set a given token; the given tokens last. The broker
+  # takes a name's last line, so a line the pattern misses (a no-break space, a lone CR) cannot outlive the new token,
+  # and a first line keeps its place (a BOM stays where the parser accepts it).
+  given=$(IFS='|'; printf '%s' "${names[*]}")
+  if [ -n "$old" ]; then grep -vE "$(sets "$given")" <<<"$old" >>"$next" || true; fi
+  for t in "${names[@]}"; do printf '%s=%s\n' "$t" "${token[$t]}" >>"$next"; done
   if [ -f "$secrets/broker.env" ] && cmp -s "$secrets/broker.env" "$next"; then
     rm -f "$next"
   else
