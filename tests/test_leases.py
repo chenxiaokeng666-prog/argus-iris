@@ -313,6 +313,24 @@ def test_a_forgotten_lease_cannot_be_taken_by_another_tenant(world):
     assert (fresh.lease_id, fresh.tenant, fresh.state) == ("lost-in-a-restart", "intruder", "granted")
 
 
+def test_a_forgotten_leases_owner_is_pruned_after_a_day(world):
+    """The owner of a forgotten lease is kept a day, like a reclaimed id, so the book does not grow with every lease."""
+    book, _, clock = world
+    ids = []
+    for i in range(50):
+        rec = ask(book, request_id=f"r{i}")
+        book.release(rec.lease_id, LeaseRelease())
+        ids.append(rec.lease_id)
+    clock.advance(601)
+    book.tick()
+    assert len(book._owner) == 50
+    with pytest.raises(ValueError, match="another tenant"):
+        ask(book, tenant="intruder", resume=ids[0])
+    clock.advance(24 * 3600 + 1)
+    book.tick()
+    assert book._owner == {}
+
+
 def test_release_records_the_outcome(world):
     book, _, _ = world
     rec = ask(book)

@@ -27,7 +27,7 @@ DOCS = [
     "https://github.com/smk762/argus-iris/blob/dev/docs/compatibility.md",
 ]
 MAX_TIMEOUT_S = 10.0
-MAX_BODY_BYTES = 64 * 1024  # enough for a health JSON document; the rest is never buffered
+MAX_BODY_BYTES = 64 * 1024  # bytes on the wire, never decompressed: enough for a health JSON document
 
 
 class Step(BaseModel):
@@ -142,8 +142,10 @@ def _json_media(content_type: str | None) -> bool:
 
 
 async def _read_capped(resp: httpx.Response, limit: int) -> bytes:
+    """At most *limit* bytes as they came off the wire. Never ``aiter_bytes``: httpx inflates each network read whole,
+    synchronously, so a few KB of nested gzip would become gigabytes before any cap could count them."""
     buf = bytearray()
-    async for chunk in resp.aiter_bytes():
+    async for chunk in resp.aiter_raw():
         take = limit - len(buf)
         if take <= 0:
             break
@@ -156,9 +158,15 @@ async def _read_capped(resp: httpx.Response, limit: int) -> bytes:
 async def _fetch_limited(
     client: httpx.AsyncClient, url: str, timeout_s: float
 ) -> tuple[int, str | None, str | None, bytes]:
-    """GET *url*, keeping at most ``MAX_BODY_BYTES``. The caller bounds the whole call with ``wait_for``."""
-    async with client.stream("GET", url, timeout=timeout_s, follow_redirects=False) as resp:
+    """GET *url*, keeping at most ``MAX_BODY_BYTES`` of the raw body. The caller bounds the whole call with ``wait_for``.
+
+    It asks for no compression; a body that comes back compressed anyway is returned empty, never inflated.
+    """
+    headers = {"Accept-Encoding": "identity"}
+    async with client.stream("GET", url, headers=headers, timeout=timeout_s, follow_redirects=False) as resp:
         body = await _read_capped(resp, MAX_BODY_BYTES)
+        if resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
+            body = b""
         return resp.status_code, resp.headers.get("content-type"), resp.headers.get("location"), body
 
 
@@ -170,7 +178,8 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
         parts = urlsplit(url)
         host = parts.hostname
         host_ok = bool(host) and host.isprintable() and not any(c.isspace() for c in host)
-    except ValueError:  # e.g. an unclosed IPv6 bracket
+        httpx.URL(url)  # what the HTTP step will send: it refuses some URLs urlsplit and getaddrinfo accept
+    except (ValueError, httpx.InvalidURL):  # e.g. an unclosed IPv6 bracket, a zero-padded IPv4, a DEL in the path
         parts, host, host_ok = None, None, False
     if parts is None or parts.scheme not in ("http", "https") or not host_ok or parts.username or parts.password:
         out.steps.append(Step(step="parse", ok=False, detail="an http(s) URL with a host and no credentials"))
@@ -237,10 +246,17 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
 
     try:
         # timeout_s on the request resets per read, so a drip that keeps coming never trips it. wait_for bounds the
-        # whole step, and the read stops at MAX_BODY_BYTES so a large body is not buffered.
-        status, content_type, location, raw = await asyncio.wait_for(_fetch_limited(client, url, timeout_s), timeout_s)
+        # whole step (lookup, connect, TLS, headers and body: twice timeout_s, as each phase gets timeout_s on its
+        # own), and the read stops at MAX_BODY_BYTES so a large body is not buffered.
+        budget = 2 * timeout_s
+        status, content_type, location, raw = await asyncio.wait_for(_fetch_limited(client, url, timeout_s), budget)
     except (httpx.HTTPError, TimeoutError) as exc:
-        out.steps.append(Step(step="http", ok=False, detail=f"{type(exc).__name__}: {exc}"[:300]))
+        detail = (
+            f"no complete reply within {budget:g}s"
+            if isinstance(exc, TimeoutError)
+            else f"{type(exc).__name__}: {exc}"[:300]
+        )
+        out.steps.append(Step(step="http", ok=False, detail=detail))
         problem = "The port is open, but it did not answer HTTP."
         tries = [f"Check that port {port} is the service's HTTP port"]
         if parts.scheme == "https":
@@ -255,7 +271,7 @@ async def probe(url: str, client: httpx.AsyncClient, *, timeout_s: float = 3.0) 
     out.status = status
     out.content_type = content_type
     if _json_media(content_type):
-        with contextlib.suppress(ValueError, UnicodeError):
+        with contextlib.suppress(ValueError, RecursionError):  # UnicodeError is a ValueError; deep nesting recurses
             body = json.loads(raw)
             out.health_contract = isinstance(body, dict) and "status" in body
     ok = 200 <= status < 300  # iris's adapters follow no redirect and raise on 3xx

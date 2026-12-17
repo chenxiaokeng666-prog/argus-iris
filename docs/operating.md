@@ -103,7 +103,10 @@ The [write-up](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/) 
 ### Adding a service or a GPU host
 
 A service needs two settings: `ARGUS_GPU_BROKER_URL=http://<broker>:8120` and `ARGUS_GPU_BROKER_TOKEN`. With
-argus-cortex 0.15 the client takes the broker coordinator from the URL alone, finds `gpu-tenant.yaml`, registers it at
+argus-cortex 0.20 or later and a plain `http://` broker that is not loopback, it needs a third,
+`ARGUS_PLAIN_HTTP_KEY_HOSTS=<broker>:8120` (in the suite file, comma-separated), or iris served over https: otherwise
+the client never sends its token, never registers, and runs every lease on its local fallback, with only a warning in
+its own log to say so. The dashboard's Connect tab adds the line when it is needed. With argus-cortex 0.15 the client takes the broker coordinator from the URL alone, finds `gpu-tenant.yaml`, registers it at
 startup (`POST /tenants`) and renews it every five minutes. Older clients register with their first lease and also need
 `ARGUS_GPU_COORDINATOR=broker`. Each manifest resident becomes a service once some node's agent reports its container
 (by name, else compose service): the node is that agent's, and `base_url` is that agent's host plus the container's

@@ -1,8 +1,9 @@
 """`.octopus/scripts/render-config.sh` leaves the config readable by the image's user.
 
 Since 0.3.0 the image runs as uid 8120 in group argus, not root, and both the release's `check` and the broker read
-the rendered files. They must be group `IRIS_SECRETS_GID`, mode 640, in a directory of that group, including a live
-`iris.yaml` an older release wrote, which deploy-broker.sh keeps when the new one is the same.
+the rendered files. They must be group `IRIS_SECRETS_GID`, mode 640, including a live `iris.yaml` an older release
+wrote, which deploy-broker.sh keeps when the new one is the same. The deploy root must not be in that group: it holds
+secrets/broker.env too (ADR-0011), so the check mounts the four files singly.
 """
 
 from __future__ import annotations
@@ -29,7 +30,10 @@ def fake_docker(tmp_path: Path) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     docker = bin_dir / "docker"
-    docker.write_text('#!/bin/sh\n[ "$1" = run ] && echo \'{"approval": []}\'\nexit 0\n')
+    log = tmp_path / "docker.log"
+    docker.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" >>{log}\n[ "$1" = run ] && echo \'{{"approval": []}}\'\nexit 0\n'
+    )
     docker.chmod(0o755)
     return bin_dir
 
@@ -58,7 +62,7 @@ def test_rendered_and_live_files_are_group_readable(tmp_path: Path, fake_docker:
 
     _render(tmp_path, fake_docker, root, gid)
 
-    assert root.stat().st_gid == gid
+    assert root.stat().st_gid != gid  # secrets/ lives here too
     assert stat.S_IMODE(root.stat().st_mode) == 0o750
     for name in ("iris.yaml.next", "policy.yaml.next", "iris.yaml"):
         st = (root / name).stat()
@@ -76,3 +80,22 @@ def test_live_file_mode_is_fixed_without_a_second_group(tmp_path: Path, fake_doc
     _render(tmp_path, fake_docker, root, os.getegid())
 
     assert stat.S_IMODE(live.stat().st_mode) == 0o640
+
+
+def test_the_check_mounts_only_the_rendered_and_live_files(tmp_path: Path, fake_docker: Path) -> None:
+    root = tmp_path / "staging"
+    root.mkdir()
+    (root / "iris.yaml").write_text("broker: {}\n")
+    (root / "secrets").mkdir()
+
+    _render(tmp_path, fake_docker, root, os.getegid())
+
+    args = (tmp_path / "docker.log").read_text().splitlines()
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    assert mounts == [
+        f"{root}/iris.yaml.next:/cfg/iris.yaml.next:ro",
+        f"{root}/policy.yaml.next:/cfg/policy.yaml.next:ro",
+        f"{root}/iris.yaml:/cfg/iris.yaml:ro",
+    ]
+    assert args[args.index("--previous-config") + 1] == "/cfg/iris.yaml"
+    assert "--previous-policy" not in args  # there is no live policy yet

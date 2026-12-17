@@ -811,9 +811,23 @@ def _same_secret(a: str | None, b: str | None) -> bool:
     return hmac.compare_digest(a.encode(errors="surrogatepass"), b.encode(errors="surrogatepass"))
 
 
-def _targets(manifest: TenantManifest) -> tuple[str | None, list[TenantResident]]:
-    """What decides where a tenant's admin token is sent: its residents, and the node a host process is on."""
-    return manifest.node, manifest.residents
+def _targets(manifest: TenantManifest) -> frozenset[tuple[object, ...]]:
+    """What decides where a tenant's admin token is sent: each resident's address and auth, and the node of one that
+    runs as a host process (no container). Hints such as ``vram_mb`` are left out, so two instances of a tenant whose
+    manifests differ only there (version skew, per-host copies) do not count as a takeover of each other."""
+    return frozenset(
+        (
+            r.name,
+            r.adapter,
+            r.target,
+            r.container,
+            r.port,
+            r.base_url,
+            r.admin_auth,
+            None if r.container else manifest.node,
+        )
+        for r in manifest.residents
+    )
 
 
 def _fingerprint(services: list[ServiceConfig]) -> list[str]:

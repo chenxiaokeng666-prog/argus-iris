@@ -433,6 +433,38 @@ async def test_the_http_step_stops_when_the_body_keeps_coming():
     assert any(step.step == "http" and not step.ok for step in out.steps)
 
 
+async def test_the_probe_never_inflates_a_compressed_body():
+    """Capped on the wire: httpx inflates each read whole and synchronously, so a few KB of gzip-in-gzip would become
+    gigabytes before a cap on decoded bytes could count them. A compressed body is not read at all, valid or not."""
+    import gzip  # noqa: PLC0415
+
+    body = gzip.compress(gzip.compress(b'{"status":"ok"}'))
+    server, port = await serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip, gzip\r\n"
+        b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+    )
+    async with server, httpx.AsyncClient() as client:
+        out = await probe(f"http://127.0.0.1:{port}/health", client)
+    assert out.status == 200 and out.health_contract is None  # never inflated, so never parsed
+
+
+async def test_deeply_nested_json_is_a_result_not_a_crash():
+    body = b"[" * 65536
+    server, port = await serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    )
+    async with server, httpx.AsyncClient() as client:
+        out = await probe(f"http://127.0.0.1:{port}/health", client)
+    assert out.ok and out.health_contract is None
+
+
+@pytest.mark.parametrize("host", ["127.0.0.01", "127.000.0.1"])
+async def test_a_url_httpx_refuses_stops_at_parse(host):
+    async with httpx.AsyncClient() as client:
+        out = await probe(f"http://{host}:{free_port()}/health", client)
+    assert not out.ok and out.steps[-1].step == "parse"
+
+
 def test_a_firewall_hint_does_not_paste_an_untrusted_source():
     from argus_iris.broker.probe import _firewall  # noqa: PLC0415
 
