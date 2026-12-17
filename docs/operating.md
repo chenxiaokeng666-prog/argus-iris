@@ -74,7 +74,7 @@ A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scr
 so they run the same from a shell as from Octopus. On the broker host, from a checkout of the release you deploy:
 
 ```bash
-export IRIS_ENV=production IRIS_TAG=0.4.0 HOST_IP=<the LAN address services bind to>
+export IRIS_ENV=production IRIS_TAG=0.5.0 HOST_IP=<the LAN address services bind to>
 # Writes /srv/argus-iris/production/{iris,policy}.yaml.next and checks them with the release's own image.
 IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E .octopus/scripts/render-config.sh
 # Swaps the files in and restarts the broker only when something changed.
@@ -83,11 +83,11 @@ sudo -E .octopus/scripts/deploy-broker.sh
 
 `render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
 `deploy-broker.sh`. Tokens can be exported with the rest: `deploy-broker.sh` writes the ones it is given to
-`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Run without any,
-it leaves that file as it is. On each GPU host:
+`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Tokens it is not
+given stay in that file as they are: to remove one, delete its line and restart the broker. On each GPU host:
 
 ```bash
-IRIS_TAG=0.4.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
+IRIS_TAG=0.5.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
   IRIS_AGENT_TOKEN=<agent token> .octopus/scripts/deploy-agent.sh
 ```
 
@@ -103,13 +103,18 @@ The [write-up](https://dragonhound.dev/updates/2026-11-28-iris-octopus-deploy/) 
 ### Adding a service or a GPU host
 
 A service needs two settings: `ARGUS_GPU_BROKER_URL=http://<broker>:8120` and `ARGUS_GPU_BROKER_TOKEN`. With
-argus-cortex 0.15 the client takes the broker coordinator from the URL alone, finds `gpu-tenant.yaml`, registers it at
+argus-cortex 0.20 or later and a plain `http://` broker that is not loopback, it needs a third,
+`ARGUS_PLAIN_HTTP_KEY_HOSTS=<broker>:8120` (in the suite file, comma-separated), or iris served over https: otherwise
+the client never sends its token, never registers, and runs every lease on its local fallback, with only a warning in
+its own log to say so. The dashboard's Connect tab adds the line when it is needed. With argus-cortex 0.15 the client takes the broker coordinator from the URL alone, finds `gpu-tenant.yaml`, registers it at
 startup (`POST /tenants`) and renews it every five minutes. Older clients register with their first lease and also need
 `ARGUS_GPU_COORDINATOR=broker`. Each manifest resident becomes a service once some node's agent reports its container
 (by name, else compose service): the node is that agent's, and `base_url` is that agent's host plus the container's
 published port (the resident's `port` picks one when it publishes several). The caller's own host is never used. A
 resident with `admin_auth` is called with the admin token the client sent (`X-Argus-Admin-Token`, from its
-`ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. `iris.yaml` entries win:
+`ARGUS_ADMIN_TOKEN`), and only that: an operator's `token_env` never goes to a registered host. When a tenant registers
+a manifest with different residents, tokens sent with the earlier one go only to the containers that sent them (and not
+to one on the host's network), until each registers again. `iris.yaml` entries win:
 a resident whose container a configured service already reads is left to it. `GET /services` lists every service with
 its origin, and `GET /registry` shows each tenant's residents and where they landed or why not (the dashboard's
 Services view).
@@ -128,23 +133,40 @@ every minute (`POST /nodes`, authenticated with the agent token) and becomes a n
 (`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one. An announced node keeps its address,
 lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often without `IRIS_AGENT_URL`), its
 announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). `/registry` shows the last refused
-announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the caller token
-(`ARGUS_GPU_BROKER_TOKEN`); without one, stop the broker and remove the node from `registrations.json`.
+announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the operator token
+(`IRIS_OPERATOR_TOKEN`, ADR-0020); without one, stop the broker and remove the node from `registrations.json`.
+
+**Approve a new node before its services need an admin token** ([ADR-0021](adr/0021-an-operator-approves-an-announced-node-before-it-gets-admin-tokens.md)). An
+announced node is polled and takes leases at once, but iris withholds tenants' admin tokens from it, so warm and evict
+fail on services with `admin_auth`. Check its address under **Services** on the dashboard and press **Approve**, or:
+
+```bash
+curl -X POST -H "Authorization: Bearer $IRIS_OPERATOR_TOKEN" -H "Content-Type: application/json" \
+  -d '{"agent_url": "http://192.0.2.12:9110"}' http://rtx3090:8120/operator/nodes/gtx1070/approve
+```
+
+A forgotten node needs approving again if it comes back. Nodes in `iris.yaml` or added from Manage need no approval, and
+neither do nodes announced before the broker had approvals. Without an operator token, list the node in `iris.yaml`.
+Approvals are kept in `$IRIS_STATE_DIR/registrations.json`: a broker run without a state directory forgets them when it
+restarts, so put its nodes in `iris.yaml`. After a rollback to 0.4.0 and back, nodes nobody approved count as approved
+again (0.4.0 does not keep the mark): check the list.
+
 `register_services: false` or `register_nodes: false` in `iris.yaml` turns either off.
 
 ### Pairing a GPU machine
 
 The dashboard's **Connect** tab has one command under **Add a GPU host** ([ADR-0019](adr/0019-the-operator-pairs-an-agent-with-one-command.md)).
 Run it on the GPU machine: it starts the agent in Docker with this broker's address, a node name and the agent token,
-and the node appears on the GPUs tab within a minute.
+and the node appears on the GPUs tab within a minute. If it will run services with an admin token, then press **Approve**
+for it under **Services**.
 
 - **The agent token** goes into the command only when you press the button for it, which needs the operator token. A
   broker that generates its tokens (`IRIS_GENERATE_CALLER_TOKEN=1`) makes the agent token at that moment and keeps it in
   `<state_dir>/agent-token`, mode 600. An agent token you set yourself (`IRIS_AGENT_TOKEN`) is never shown: paste it in.
 - **The broker must be reachable from the GPU machine.** A standalone broker listens on `127.0.0.1`. Put
-  `IRIS_BIND=0.0.0.0` in the `.env` file beside `compose.yaml` and run `docker compose up -d`. A single LAN address does
-  not work there: `iris.yaml` reaches the local agent at `127.0.0.1`. This opens the broker (8120) and the local agent
-  (9110) to your network. Anyone there can read both; changing anything still needs a token. The Home Assistant
+  `IRIS_BIND=0.0.0.0` in the `.env` file beside `compose.yaml` and run `docker compose up -d`. This opens the
+  broker (8120) to your network, not the local agent, which stays on `127.0.0.1`. Anyone there can read the broker;
+  changing anything still needs a token. The Home Assistant
   add-on's port 8120 is closed until you set it under the add-on's **Configuration → Network**.
 - **The GPU machine's port 9110 must be reachable from the broker.** The broker polls the agent there.
 
@@ -292,9 +314,10 @@ can never free (pins, unmanaged processes, unloaded residues) leaves less room t
 under `crowded_out`.
 It updates live from `/events`. **Services** (`/ui/#services`) lists every service with where it came from, how iris
 reaches it and whether its agent will start it, each registered tenant with where its residents landed (or why not),
-and every node, with Forget for registrations and announced nodes. **Connect** (`/ui/#connect`) has the settings to copy
-for a new service, and the command that pairs a new GPU host. To warm, evict or forget from the page, enter `ARGUS_GPU_BROKER_TOKEN` under "Broker
-token". It is kept in that tab's session storage only.
+and every node, with Forget for registrations and announced nodes, and Approve for a new one. **Connect** (`/ui/#connect`) has the settings to copy
+for a new service, and the command that pairs a new GPU host. To warm, evict or forget a registration from the page,
+enter `ARGUS_GPU_BROKER_TOKEN` under "Broker token". Forgetting or approving a node asks for `IRIS_OPERATOR_TOKEN`. Each is kept in
+that tab's session storage only.
 
 
 ## Troubleshooting
@@ -361,7 +384,7 @@ the image ran as uid 8120 is root-owned. Fix it once with
 
 **An agent's announcement is refused (409, `node_announce_refused` in the broker's log).** A node keeps the agent URL
 it was first announced from, even after it has lapsed ([ADR-0012](adr/0012-an-announced-node-keeps-its-url-until-it-is-forgotten.md)). If the host's address really changed,
-forget the node first, with `DELETE /nodes/{name}` and the caller token, or with Forget under **Services** on the
+forget the node first, with `DELETE /nodes/{name}` and the operator token, or with Forget under **Services** on the
 dashboard.
 
 **The dashboard says `observe-only` and nothing is ever queued or evicted.** That is the default. `admission: observe`

@@ -170,6 +170,8 @@
           <p class="meta">The agent token lets an agent announce itself. It is not the token services use, and not the
             operator token; the command never holds those. Add <code>-e IRIS_AGENT_MANAGE_LABEL=1</code> to let iris start
             and stop containers on that machine labelled <code>argus.iris.manage=true</code>.</p>
+          <p class="meta">If the machine will run services with an admin token, press Approve for it under
+            <a href="#services">Services</a> once it shows up. Until then iris sends it none.</p>
           <p class="meta">A second card on the same machine, or an agent you run another way: add it from
             <a href="#manage" data-show="add-node">Manage</a>, or list it under <code>nodes</code> in <code>iris.yaml</code>.
             <a href="https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#pairing-a-gpu-machine" target="_blank" rel="noopener">If it does not show up</a></p>
@@ -178,7 +180,9 @@
           <h2>Register an Argus service</h2>
           <p class="meta">Optional: for services built on the argus-cortex client, which register themselves.</p>
           <ol class="steps">
-            <li>Give the service its broker URL and token. With argus-cortex 0.15 that is all: the client finds
+            <li>Give the service its broker URL and token; with argus-cortex 0.20 or later and a plain
+              <code>http://</code> broker that is not on the same host, also allow it in
+              <code>ARGUS_PLAIN_HTTP_KEY_HOSTS</code>, or the client never sends its token. The client then finds
               <code>gpu-tenant.yaml</code>, registers it at startup and renews it.</li>
           </ol>
           <div class="snippet">

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 from datetime import UTC, datetime, timedelta
@@ -13,13 +14,14 @@ from argus_cortex.gpu_wire import TenantManifest
 from fastapi.testclient import TestClient
 
 from argus_iris.broker.config import BrokerConfig, RegisteredService
-from argus_iris.broker.registry import NodeConflict, RegistrationError, Registry, _same_id
+from argus_iris.broker.registry import NodeConflict, OperatorConflict, RegistrationError, Registry, _same_id
 from argus_iris.broker.state import Broker
 from argus_iris.models import ContainerEntry, GpuInfo, NodeSnapshot, PortMap
 from argus_iris.server.app import create_app
 
 T0 = datetime(2026, 11, 23, tzinfo=UTC)
 CALLER, AGENT = "caller-token", "agent-token"
+OPERATOR = {"Authorization": "Bearer operator-token"}
 
 CONFIG = {
     "nodes": {
@@ -256,6 +258,7 @@ def api(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", CALLER)
     monkeypatch.setenv("IRIS_AGENT_TOKEN", AGENT)
     monkeypatch.setenv("IRIS_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("IRIS_OPERATOR_TOKEN", "operator-token")
     broker = Broker(
         BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(agents))
     )
@@ -311,10 +314,24 @@ def test_nodes_announce_with_the_agent_token(api) -> None:
     r = client.post("/nodes", json={"name": "spare", "port": 9111}, headers={"Authorization": f"Bearer {AGENT}"})
     assert r.json()["agent_url"] == "http://testclient:9111"
 
-    auth = {"Authorization": f"Bearer {CALLER}"}
-    assert client.delete("/nodes/rtx4060", headers=auth).status_code == 409  # configured
-    assert client.delete("/nodes/gtx1070", headers=auth).status_code == 200
+    assert client.delete("/nodes/rtx4060", headers=OPERATOR).status_code == 409  # configured
+    assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     assert "gtx1070" not in broker.nodes and "gtx1070" not in broker.config.nodes
+
+
+def test_only_the_operator_token_forgets_a_node(api, monkeypatch) -> None:
+    """ADR-0020: a forget frees the name for another address, so the token every service holds must not do it."""
+    client, broker = api
+    agent = {"Authorization": f"Bearer {AGENT}"}
+    assert client.post(
+        "/nodes", json={"name": "gtx1070", "agent_url": "http://192.0.2.12:9110"}, headers=agent
+    ).is_success
+    for headers in ({"Authorization": f"Bearer {CALLER}"}, agent, {}):
+        assert client.delete("/nodes/gtx1070", headers=headers).status_code == 401
+    monkeypatch.delenv("IRIS_OPERATOR_TOKEN")  # closed, not open, while the broker has none
+    for headers in ({"Authorization": f"Bearer {CALLER}"}, OPERATOR):
+        assert client.delete("/nodes/gtx1070", headers=headers).status_code == 403
+    assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
 
 
 def test_operator_tokens_never_reach_a_registered_host(monkeypatch) -> None:
@@ -411,6 +428,119 @@ def test_a_tenant_cannot_claim_another_tenants_container() -> None:
     assert grab.service is None and grab.reason == "container 'argus-echo-xtts' belongs to tenant argus-echo"
 
 
+def _admin(*containers: str, kinds: list[dict] | None = None) -> TenantManifest:
+    """An argus-echo manifest with one ``admin_auth`` resident per container."""
+    residents = [
+        {"name": c, "adapter": "argus-http", "container": c, "vram_mb": 1, "admin_auth": True} for c in containers
+    ]
+    return TenantManifest.model_validate({"tenant": "argus-echo", "residents": residents, "kinds": kinds or []})
+
+
+def _sent(reg: Registry) -> dict[str, str | None]:
+    """Container -> the bearer token iris sends its service now."""
+    reg.reconcile()
+    return {
+        str(s.container): s.headers().get("Authorization", "").removeprefix("Bearer ") or None for s in reg.services
+    }
+
+
+@pytest.mark.parametrize("victim_id", ["a" * 64, None])
+@pytest.mark.parametrize("caller_id", ["c" * 64, "a" * 64, None])
+def test_a_changed_manifest_does_not_inherit_the_tokens_sent_before(
+    tmp_path: Path, victim_id: str | None, caller_id: str | None
+) -> None:
+    """Every service holds the caller token, so any can register under argus-echo's name and point it elsewhere."""
+    reg, _ = registry(tmp_path, services=[])
+    inventory = [
+        entry("argus-echo-xtts", (8141, 8141), id="a" * 64),
+        entry("elsewhere", (9000, 9000), id="c" * 64),
+    ]
+    reg.observe("rtx4060", inventory)
+    real = _admin("argus-echo-xtts")
+    reg.register(real, token="echo-admin", container_id=victim_id)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+    takeover = _admin("argus-echo-xtts", "elsewhere")
+    for _ in range(2):  # a renewal of the changed manifest does not bring the token back either
+        reg.register(takeover, container_id=caller_id)
+        sent = _sent(reg)
+        assert sent["elsewhere"] is None
+        # The process that sent the token is in that container: it still gets its own.
+        assert sent["argus-echo-xtts"] == ("echo-admin" if victim_id else None)
+
+    again, _ = registry(tmp_path, services=[])  # nor does a restart
+    again.load()
+    again.observe("rtx4060", inventory)
+    assert _sent(again)["elsewhere"] is None
+
+    # The tenant's own next renewal, token included, puts everything back.
+    assert reg.register(real, token="echo-admin", container_id=victim_id)
+    # Except while the caller claims that very container and the tenant cannot name it: no token is the safe reading.
+    claimed = caller_id == "a" * 64 and victim_id is None
+    assert _sent(reg) == {"argus-echo-xtts": None if claimed else "echo-admin"}
+
+
+def test_a_changed_manifest_cannot_move_a_host_network_containers_token_to_another_port() -> None:
+    """On the host's network the manifest's port is any process on the host, not only the sender's container."""
+
+    def at(port: int) -> TenantManifest:
+        resident = {"name": "xtts", "adapter": "argus-http", "container": "argus-echo-xtts", "admin_auth": True}
+        return TenantManifest.model_validate({"tenant": "argus-echo", "residents": [{**resident, "port": port}]})
+
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", id="a" * 64, host_network=True)])
+    reg.register(at(8141), token="echo-admin", container_id="a" * 64)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+    for caller_id in ("a" * 64, "c" * 64, None):
+        reg.register(at(9999), container_id=caller_id)
+        assert _sent(reg) == {"argus-echo-xtts": None}
+        assert reg.services[0].base_url == "http://192.0.2.11:9999"
+
+    reg.register(at(8141), token="echo-admin", container_id="a" * 64)  # the tenant's own renewal restores it
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+
+def test_a_manifest_that_differs_only_in_hints_keeps_a_host_network_containers_token() -> None:
+    """Two instances of one tenant whose manifests differ only in vram_mb (version skew): not a takeover of each other."""
+
+    def sized(vram_mb: int) -> TenantManifest:
+        resident = {"name": "xtts", "adapter": "argus-http", "container": "argus-echo-xtts", "admin_auth": True}
+        return TenantManifest.model_validate(
+            {"tenant": "argus-echo", "residents": [{**resident, "port": 8141, "vram_mb": vram_mb}]}
+        )
+
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", id="a" * 64, host_network=True)])
+    reg.register(sized(2000), token="echo-admin", container_id="a" * 64)
+    reg.register(sized(2500), token="other-host", container_id="b" * 64)
+    assert _sent(reg) == {"argus-echo-xtts": "echo-admin"}
+
+
+def test_a_token_sent_with_the_changed_manifest_reaches_its_residents() -> None:
+    """The ordinary upgrade: the new release registers its new residents and sends the token along."""
+    reg, _ = registry(services=[])
+    reg.observe("rtx4060", [entry("argus-echo-xtts", (8141, 8141)), entry("argus-echo-f5", (8142, 8142))])
+    reg.register(_admin("argus-echo-xtts"), token="old")
+    both = _admin("argus-echo-xtts", "argus-echo-f5")
+    reg.register(both, token="new")
+    assert _sent(reg) == {"argus-echo-xtts": "new", "argus-echo-f5": "new"}
+    # A manifest whose residents stay where they were moves no token: a renewal without one keeps it.
+    reg.register(_admin("argus-echo-xtts", "argus-echo-f5", kinds=[{"kind": "tts", "vram_mb": 1}]))
+    assert _sent(reg) == {"argus-echo-xtts": "new", "argus-echo-f5": "new"}
+
+
+def test_an_instance_without_a_token_never_gets_anothers() -> None:
+    """One whose process registered without a token has none; a container nobody registered from takes the tenant's."""
+    reg, _ = registry(services=[])
+    reg.register(_admin("argus-echo-xtts"), token="xtts-token", container_id="a" * 64)
+    reg.register(_admin("argus-echo-xtts"), container_id="b" * 64)
+    echo = reg.tenants["argus-echo"]
+    assert echo.token_for("a" * 64) == "xtts-token"
+    assert echo.token_for("b" * 64) is None and echo.token_for("b" * 12) is None
+    assert echo.token_for("d" * 64) == "xtts-token"
+
+
 def test_registration_file_keeps_instances(tmp_path: Path) -> None:
     reg, _ = registry(tmp_path)
     reg.register(ECHO, token="t1", container_id="a" * 64)
@@ -484,6 +614,7 @@ def test_a_token_less_renewal_keeps_admin_auth() -> None:
 def test_a_lapsed_announced_node_gets_no_admin_token() -> None:
     reg, clock = registry(services=[], registration_ttl_s=300)
     assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "added"
+    assert reg.approve_node("gtx1070", "http://192.0.2.12:9110")
     reg.register(ECHO, token="echo-admin")
     reg.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
     reg.reconcile()
@@ -508,6 +639,7 @@ def test_an_announced_node_cannot_be_moved_to_another_agent_url() -> None:
     partition) does not free the name either: only an operator's forget does (ADR-0012)."""
     reg, clock = registry(services=[], registration_ttl_s=300)
     assert reg.announce("gtx1070", "http://192.0.2.12:9110") == "added"
+    assert reg.approve_node("gtx1070", "http://192.0.2.12:9110")
     reg.register(ECHO, token="echo-admin")
     reg.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
     reg.reconcile()
@@ -541,6 +673,95 @@ def test_an_announced_node_cannot_be_moved_to_another_agent_url() -> None:
     assert reg.announce("gtx1070", "http://198.51.100.7:9110", gpu=1) == "changed"
 
 
+def test_an_announced_node_gets_no_admin_token_until_an_operator_approves_it(tmp_path: Path) -> None:
+    """ADR-0021: the agent token is shared and an inventory is the agent's own word, so a node that names a tenant's
+    container gets that tenant's admin token only once an operator approved it, at the address they saw."""
+    here = "http://192.0.2.12:9110"
+    reg, clock = registry(tmp_path, services=[])
+    assert reg.announce("gtx1070", here) == "added"
+    reg.register(ECHO, token="echo-admin")
+    for node in ("rtx4060", "gtx1070"):
+        reg.observe(node, [entry("argus-echo-xtts", (8141, 8141))])
+
+    def sent() -> dict[str, bool]:
+        reg.reconcile()
+        return {s.node: bool(s.headers()) for s in reg.services}
+
+    def approved() -> bool:
+        return next(n for n in reg.describe_nodes() if n["name"] == "gtx1070")["approved"]
+
+    assert sent() == {"rtx4060": True, "gtx1070": False}  # placed and read either way; a configured node needs none
+    assert not approved()
+    assert reg.announce("gtx1070", here) == "renewed" and reg.announce("gtx1070", here, gpu=1) == "changed"
+    assert not sent()["gtx1070"]  # announcing again, however, approves nothing
+
+    with pytest.raises(OperatorConflict, match="192.0.2.12"):
+        reg.approve_node("gtx1070", "http://198.51.100.7:9110")  # not the address the operator saw
+    assert not sent()["gtx1070"]
+    assert reg.approve_node("gtx1070", here + "/") and not reg.approve_node("gtx1070", here)
+    assert sent()["gtx1070"] and approved()
+    again = Registry(BrokerConfig.model_validate({**CONFIG, "services": []}), state_dir=tmp_path, clock=clock)
+    again.load()
+    assert again.node_approved("gtx1070")  # saved when approved, not only with the next change
+
+    # It stands over a GPU change and a restart, and ends with the node.
+    assert reg.announce("gtx1070", here, gpu=0) == "changed" and sent()["gtx1070"]
+    again.load()
+    assert again.node_approved("gtx1070")
+    assert reg.forget_node("gtx1070") and reg.announce("gtx1070", here) == "added"
+    assert not reg.node_approved("gtx1070")
+    again.load()
+    assert not again.node_approved("gtx1070")
+
+
+def test_nodes_saved_before_approvals_existed_stay_approved(tmp_path: Path) -> None:
+    """An upgrade must not take admin tokens from a fleet that already had them (ADR-0021)."""
+    reg, clock = registry(tmp_path)
+    reg.announce("gtx1070", "http://192.0.2.12:9110")
+    for saved, want in ((None, True), (False, False), ("yes", False)):
+        data = json.loads(reg.path.read_text())
+        row = data["nodes"]["gtx1070"]
+        row.pop("approved") if saved is None else row.update(approved=saved)
+        (old := tmp_path / f"{saved}").mkdir()
+        (old / "registrations.json").write_text(json.dumps(data))
+        again = Registry(BrokerConfig.model_validate(CONFIG), state_dir=old, clock=clock)
+        again.load()
+        assert again.node_approved("gtx1070") is want
+
+
+def test_only_the_operator_token_approves_a_node(api, monkeypatch) -> None:
+    client, broker = api
+    url, body = "/operator/nodes/gtx1070/approve", {"agent_url": "http://192.0.2.12:9110"}
+    assert client.post(url, json=body, headers=OPERATOR).status_code == 404  # nothing announced yet
+    r = client.post("/nodes", json={"name": "gtx1070", **body}, headers={"Authorization": f"Bearer {AGENT}"})
+    assert r.status_code == 200
+    for token in (CALLER, AGENT):
+        assert client.post(url, json=body, headers={"Authorization": f"Bearer {token}"}).status_code == 401
+    assert client.post(url, json={}, headers=OPERATOR).status_code == 422  # it has to say which address
+    r = client.post(url, json={"agent_url": "http://198.51.100.7:9110"}, headers=OPERATOR)
+    assert r.status_code == 409 and not broker.registry.node_approved("gtx1070")
+    r = client.post("/operator/nodes/rtx4060/approve", json=body, headers=OPERATOR)
+    assert r.status_code == 409  # configured: nothing to approve
+    broker.registry.register(ECHO, token="echo-admin")
+    broker.registry.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    broker.reconcile()
+    xtts = next(s for s in broker.registry.services if s.node == "gtx1070" and s.resident == "xtts")
+    assert xtts.headers() == {}
+    assert client.post(url, json=body, headers=OPERATOR).json()["changed"] is True
+    assert xtts.headers() == {"Authorization": "Bearer echo-admin"}  # at once, not at the next poll
+    assert client.post(url, json=body, headers=OPERATOR).json()["changed"] is False
+    assert {n["name"]: n["approved"] for n in client.get("/registry").json()["nodes"]}["gtx1070"]
+    monkeypatch.delenv("IRIS_OPERATOR_TOKEN")
+    assert client.post(url, json=body, headers=OPERATOR).status_code == 403
+
+
+@pytest.mark.parametrize("url", ["http://192.0.2.12\n.example:9110", "http://192.0.2.12 .example:9110"])
+def test_an_agent_url_an_operator_could_misread_is_refused(url: str) -> None:
+    reg, _ = registry()
+    with pytest.raises(RegistrationError, match="spaces or control"):
+        reg.announce("gtx1070", url)
+
+
 def test_moving_a_live_node_is_a_409_on_the_route(api) -> None:
     client, broker = api
     agent = {"Authorization": f"Bearer {AGENT}"}
@@ -548,7 +769,7 @@ def test_moving_a_live_node_is_a_409_on_the_route(api) -> None:
     r = client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}, headers=agent)
     assert r.status_code == 409 and "192.0.2.12" in r.json()["detail"]
     assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
-    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     r = client.post("/nodes", json={"name": "gtx1070", "agent_url": "http://198.51.100.7:9110"}, headers=agent)
     assert r.status_code == 200 and r.json()["status"] == "added"
 
@@ -575,7 +796,7 @@ def test_a_lapsed_node_at_another_url_is_a_409_and_shows_on_the_registry(api) ->
     assert node["refused"]["agent_url"] == "http://198.51.100.7:9110" and node["refused"]["count"] == 2
     assert datetime.fromisoformat(node["refused"]["at"]) == later
 
-    assert client.delete("/nodes/gtx1070", headers={"Authorization": f"Bearer {CALLER}"}).status_code == 200
+    assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     assert client.post("/nodes", json=moved, headers=agent).json()["status"] == "added"
     node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
     assert node["refused"] is None and not node["lapsed"]

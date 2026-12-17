@@ -495,17 +495,29 @@ function renderRegistry() {
   fill($("table.node-list tbody"), registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
     if (n.origin === "agent") {
-      const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget" });
+      if (n.approved === false) {
+        // For the address on this row: the broker refuses if another agent has taken the name since (ADR-0021).
+        const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
+          title: "let its services have their tenants' admin tokens" });
+        ok.addEventListener("click", () => approveNode(n, ok, cell));
+        cell.append(ok);
+      }
+      // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0020).
+      const btn = el("button", { type: "button", class: "btn ghost small", "data-needs": "operator", text: "Forget" });
       btn.addEventListener("click", () => forget(`nodes/${encodeURIComponent(n.name)}`, `node:${n.name}`, btn, cell,
-        `Forget node ${n.name}?`, "iris stops polling it and its services. If its agent is still running it announces itself again within a minute."));
+        `Forget node ${n.name}?`, "iris stops polling it and its services. If its agent is still running it announces itself again within a minute.", "operator"));
       cell.append(btn);
+      // Kept across the reload approveNode does, so a 409 (the node moved) stays beside the new address it names.
+      const prev = lastResult.get(`node:${n.name}`);
+      if (prev) cell.append(prev.cloneNode(true));
     }
     const st = nodes.get(n.name);
     return el("tr", {},
       el("td", {}, n.name, st?.gpu ? el("span", { class: "sub", text: st.gpu.name }) : null),
       el("td", {}, el("span", { class: n.origin === "agent" ? "chip tenant" : "chip", text: n.origin === "agent" ? "announced" : "config" })),
       el("td", {}, el("code", { text: n.agent_url }),
-        st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null),
+        st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null,
+        n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null),
       el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null ? "the agent does not list containers (older than this broker?)" : null }),
       cell);
   }));
@@ -599,15 +611,16 @@ setInterval(loadRegistry, 20000);
 const lastResult = new Map(); // action key -> result element (kept across re-renders)
 const warmSummary = (b) => (b.up ? "" : "still down: ")
   + (b.detail ?? [b.started_container && "container started", b.warmed && "warmed", `up after ${b.waited_s.toFixed(1)}s`].filter(Boolean).join(", "));
-async function runAction(path, key, btn, cell, { method = "POST", busyLabel, summary }) {
-  if (!hasToken() && !(await askToken())) return null; // the token dialog was cancelled
+async function runAction(path, key, btn, cell, { method = "POST", json, busyLabel, summary, kind = "caller" }) {
+  if (!hasToken(kind) && !(await askToken(kind))) return null; // the token dialog was cancelled
   const label = btn.textContent;
   btn.disabled = true;
   btn.setAttribute("aria-busy", "true");
   btn.textContent = busyLabel;
   let msg, ok = false;
   try {
-    const res = await authedFetch(api(path), { method });
+    const res = await authedFetch(api(path), json === undefined ? { method }
+      : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(json) }, { kind });
     if (!res) return null;
     const body = await res.json().catch(() => ({}));
     ok = res.ok && body.up !== false && body.confirmed !== false;
@@ -637,10 +650,16 @@ function confirmForget(title, body) {
     confirmDlg.returnValue = "";
   }, { once: true }));
 }
-async function forget(path, key, btn, cell, title, body) {
+async function forget(path, key, btn, cell, title, body, kind = "caller") {
   if (!(await confirmForget(title, body))) return;
-  const ok = await runAction(path, key, btn, cell, { method: "DELETE", busyLabel: "Forgetting…", summary: () => "forgotten" });
+  const ok = await runAction(path, key, btn, cell, { method: "DELETE", busyLabel: "Forgetting…", summary: () => "forgotten", kind });
   if (ok) loadRegistry();
+}
+async function approveNode(n, btn, cell) {
+  const ok = await runAction(`operator/nodes/${encodeURIComponent(n.name)}/approve`, `node:${n.name}`, btn, cell,
+    { json: { agent_url: n.agent_url }, busyLabel: "Approving…", summary: () => "approved", kind: "operator" });
+  // A 409 says the node is at another address now: show that one, so the operator checks it before approving.
+  if (ok !== null) loadRegistry();
 }
 
 // ---------- token ----------
@@ -653,6 +672,8 @@ onTokenChange(({ token, broker, proxied }) => {
   $("#token-btn").textContent = token ? "Broker token ✓" : "Broker token";
   $("#token-state").textContent = token ? "set for this tab" : "not set";
 });
+
+onTokenChange(({ broker }) => { document.body.dataset.operator = broker ? "on" : "off"; }, "operator");
 
 // ---------- tabs ----------
 // Selection follows focus (arrow keys, Home, End). Hidden panels stay findable with find-in-page where supported.
@@ -748,8 +769,13 @@ document.addEventListener("click", async (e) => {
 function renderSnippets() {
   const { origin, pathname } = api("");
   const broker = origin + pathname.replace(/\/+$/, ""); // a path prefix is part of the broker's address
+  // argus-cortex 0.20+ sends no token over plain http to a host that is not loopback unless it is allowed by name:
+  // without this line the service never reaches the broker and runs every lease on its fallback.
+  const { protocol, host, hostname } = new URL(broker);
+  const loopback = hostname === "localhost" || /^127\./.test(hostname) || hostname === "[::1]";
   $("#snippet-env").textContent = [
     `ARGUS_GPU_BROKER_URL=${broker}`,
+    ...(protocol === "http:" && !loopback ? ["# argus-cortex 0.20+: allow the token over plain http to this host", `ARGUS_PLAIN_HTTP_KEY_HOSTS=${host}`] : []),
     "ARGUS_GPU_BROKER_TOKEN=<the broker's ARGUS_GPU_BROKER_TOKEN>",
     "# only if its manifest has admin_auth residents (usually already set):",
     "ARGUS_ADMIN_TOKEN=<the service's own admin token>",

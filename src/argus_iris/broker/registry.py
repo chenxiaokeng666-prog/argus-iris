@@ -12,14 +12,21 @@ caller never supplies a host the broker will send a token to.
   their containers still exist (stopped included: iris may have stopped it, and a warm starts it again) and go once
   an agent reports the container removed. ``DELETE /tenants/{tenant}`` forgets one at once.
 - **Admin token.** Sent with the registration (``X-Argus-Admin-Token``), kept with it (file mode 0600), and used only
-  for that tenant's services with ``admin_auth``.
+  for that tenant's services with ``admin_auth``. The caller token is shared, so anyone holding it can register under
+  a tenant's name: a manifest that changes where the tenant's residents are does not inherit the tokens sent with the
+  one before. Such a token goes only to the container of the process that sent it, until that process sends it again,
+  and not even there on the host's network, where the new manifest's port could be any process on the host.
 - **Nodes.** An agent with ``IRIS_BROKER_URL`` announces itself, authenticated with the agent token, so it proves it
   already holds the secret the broker would send it. Configured nodes win on name. An announced node not renewed
   within ``registration_ttl_s`` is lapsed: its services get no admin token until its agent announces again. A node
   keeps its agent URL, lapsed or not: an announcement naming another is refused (:class:`NodeConflict`), since that
   node's services, and their admin tokens, would follow it, and the shared agent token does not say the new address
   is the same agent. A host that really moved is forgotten first with ``DELETE /nodes/{name}``, which takes the
-  caller token (ADR-0012).
+  operator token (ADR-0012, ADR-0020).
+
+- **Approval.** The agent token is shared and an agent's inventory is its own word, so an announced node gets no admin
+  token until an operator approves it (``POST /operator/nodes/{name}/approve``, ADR-0021). Everything else works before
+  that: polling, placement, leases. The approval holds for the name at that agent URL, until the node is forgotten.
 
 - **Operator entries.** Services and nodes an operator adds from the dashboard (``/operator`` routes, the operator
   token; ADR-0015) count as configured, after the config file's, which win on id and name. They outrank what tenants
@@ -38,7 +45,7 @@ import json
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -86,6 +93,9 @@ class Instance:
 
     token: str | None
     seen_at: datetime
+    # The token came with the targets the manifest has now, so any of its residents may get it. False once another
+    # manifest moved them: then only the container this process runs in does, unless it is on the host's network.
+    shared: bool = True
 
 
 @dataclass
@@ -103,14 +113,17 @@ class Registration:
     def container_ids(self) -> list[str]:
         return [cid for cid in self.instances if cid]
 
-    def token_for(self, container_id: str | None = None) -> str | None:
-        """The admin token of the instance running in *container_id*, else the one renewed last that sent any."""
+    def token_for(self, container_id: str | None = None, *, host_network: bool = False) -> str | None:
+        """The admin token for the service in *container_id*. When a process registered from inside it: that one's
+        token, or None if it sent none, never another's. When none did (a resident in a container of its own, or a
+        client that could not tell its container): the token renewed last, of those sent with these targets. With
+        *host_network* the manifest's port is any port of the host, so only a token sent with these targets will do."""
         if container_id:
-            for cid, inst in self.instances.items():
-                if _same_id(container_id, cid) and inst.token:
-                    return inst.token
+            own = [i for cid, i in self.instances.items() if _same_id(container_id, cid)]
+            if own:
+                return next((i.token for i in own if i.token and (i.shared or not host_network)), None)
         ranked = sorted(self.instances.values(), key=lambda i: i.seen_at, reverse=True)
-        return next((i.token for i in ranked if i.token), None)
+        return next((i.token for i in ranked if i.token and i.shared), None)
 
 
 @dataclass
@@ -119,6 +132,7 @@ class AnnouncedNode:
     gpu: int
     announced_at: datetime
     seen_at: datetime
+    approved: bool = False  # an operator let this node's services have their tenants' admin tokens (ADR-0021)
 
 
 @dataclass
@@ -257,14 +271,18 @@ class Registry:
         key = container_id or ""
         reg = self.tenants.get(manifest.tenant)
         prev = reg.instances.get(key) if reg else None
-        # A renewal without a token keeps the one stored (a client restarted without its env var): only a purge clears it.
-        token = token or (prev.token if prev else None)
         if reg is None or reg.manifest != manifest:
-            reg = self.tenants[manifest.tenant] = Registration(manifest, now, dict(reg.instances) if reg else {})
+            instances = dict(reg.instances) if reg else {}
+            if reg and _targets(reg.manifest) != _targets(manifest):
+                instances = {cid: replace(i, shared=False) for cid, i in instances.items()}
+                prev = instances.get(key)
+            reg = self.tenants[manifest.tenant] = Registration(manifest, now, instances)
             changed = True
         else:
-            changed = prev is None or not _same_secret(prev.token, token)
-        reg.instances[key] = Instance(token, now)
+            changed = prev is None or (bool(token) and not (prev.shared and _same_secret(prev.token, token)))
+        # A renewal without a token keeps the one stored, and where it may go (a client restarted without its env var):
+        # only a purge clears it.
+        reg.instances[key] = Instance(token or None, now) if token or prev is None else replace(prev, seen_at=now)
         # Instances gone well past the lapse (containers recreated under new ids) are dropped, so the map stays small.
         stale = now - timedelta(seconds=4 * self.config.registration_ttl_s)
         for cid in [c for c, i in reg.instances.items() if i.seen_at < stale]:
@@ -274,7 +292,7 @@ class Registry:
                 "tenant_registration",
                 tenant=manifest.tenant,
                 residents=[r.name for r in manifest.residents],
-                admin_token=bool(token),
+                admin_token=bool(reg.instances[key].token),
                 container_id=container_id[:12] if container_id else None,
             )
         self.save() if changed else self._touch()
@@ -351,13 +369,41 @@ class Registry:
             self.refused[name] = RefusedAnnouncement(agent_url, now, last.count + 1 if last else 1)
             raise NodeConflict(
                 f"node {name!r} is announced at {was.agent_url}: "
-                f"DELETE /nodes/{name} (caller token) before announcing it elsewhere"
+                f"DELETE /nodes/{name} (operator token) before announcing it elsewhere"
             )
-        self.announced[name] = AnnouncedNode(agent_url, gpu, was.announced_at if was else now, now)
+        # Only the GPU index can have changed here, so an approval, which is for the URL, stands.
+        approved = was.approved if was else False
+        self.announced[name] = AnnouncedNode(agent_url, gpu, was.announced_at if was else now, now, approved)
         self._apply_nodes()
-        log.info("node_announced", node=name, agent_url=agent_url, gpu=gpu, was=was.agent_url if was else None)
+        log.info("node_announced", node=name, agent_url=agent_url, gpu=gpu, approved=approved)
         self.save()
         return "changed" if was else "added"
+
+    def approve_node(self, name: str, agent_url: str) -> bool:
+        """An operator lets announced node *name* have its tenants' admin tokens (ADR-0021). False when it already
+        could. *agent_url* is the address the operator saw: :class:`OperatorConflict` when the node is at another by
+        now (forgotten and announced again meanwhile), or is not an announced one. KeyError for an unknown node."""
+        if name in self.configured_nodes:
+            raise OperatorConflict(f"node {name!r} was not announced: it needs no approval")
+        node = self.announced[name]
+        if node.agent_url != _agent_url(agent_url):
+            raise OperatorConflict(
+                f"node {name!r} is at {node.agent_url}, not {agent_url}: check it, then approve that"
+            )
+        if node.approved:
+            return False
+        node.approved = True
+        log.info("node_approved", node=name, agent_url=node.agent_url)
+        self.save()
+        return True
+
+    def node_approved(self, name: str) -> bool:
+        """Whether node *name*'s services may have their tenants' admin tokens: one the config file or an operator
+        named, or an announced one an operator approved."""
+        if name in self.configured_nodes:
+            return True
+        node = self.announced.get(name)
+        return node is not None and node.approved
 
     def forget_node(self, name: str) -> bool:
         """Forget an announced node. :class:`OperatorConflict` while operator services sit on it, as for an operator
@@ -426,9 +472,11 @@ class Registry:
             reg = self.tenants[svc.tenant]
             res = next(r for r in reg.manifest.residents if r.name == svc.resident)
             entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
-            # An announced node whose agent stopped renewing gets no admin token until it announces again.
-            send = res.admin_auth and not self.node_lapsed(svc.node)
-            svc.with_token(reg.token_for(entry.id if entry else None) if send else None)
+            # An announced node gets no admin token before an operator approves it (ADR-0021), nor while its agent has
+            # stopped renewing.
+            send = res.admin_auth and self.node_approved(svc.node) and not self.node_lapsed(svc.node)
+            token = reg.token_for(entry.id, host_network=entry.host_network) if entry else reg.token_for()
+            svc.with_token(token if send else None)
         self.services, self.placements = services, placements
         self.config.services[:] = [*self.configured, *services]
         if changed:
@@ -554,7 +602,7 @@ class Registry:
                     "registered_at": reg.registered_at,
                     "seen_at": reg.seen_at,
                     "lapsed": self.lapsed(reg),
-                    "admin_token": reg.token_for() is not None,
+                    "admin_token": any(i.token for i in reg.instances.values()),
                     "instances": len(reg.instances),
                     "needs_admin_token": any(r.admin_auth for r in reg.manifest.residents),
                     "placements": [
@@ -616,6 +664,7 @@ class Registry:
                     "announced_at": a.announced_at if a else None,
                     "seen_at": a.seen_at if a else None,
                     "lapsed": self.node_lapsed(name),
+                    "approved": self.node_approved(name),
                     "containers": len(self.inventory[name]) if name in self.inventory else None,
                     "refused": self._describe_refused(name),
                 }
@@ -647,7 +696,8 @@ class Registry:
                     "manifest": reg.manifest.model_dump(mode="json"),
                     "registered_at": reg.registered_at.isoformat(),
                     "instances": {
-                        cid: {"token": i.token, "seen_at": i.seen_at.isoformat()} for cid, i in reg.instances.items()
+                        cid: {"token": i.token, "seen_at": i.seen_at.isoformat(), "shared": i.shared}
+                        for cid, i in reg.instances.items()
                     },
                 }
                 for t, reg in self.tenants.items()
@@ -658,6 +708,7 @@ class Registry:
                     "gpu": a.gpu,
                     "announced_at": a.announced_at.isoformat(),
                     "seen_at": a.seen_at.isoformat(),
+                    "approved": a.approved,
                 }
                 for n, a in self.announced.items()
             },
@@ -691,7 +742,7 @@ class Registry:
         for t, row in (data.get("tenants") or {}).items():
             try:
                 instances = {
-                    cid: Instance(i.get("token"), datetime.fromisoformat(i["seen_at"]))
+                    cid: Instance(i.get("token"), datetime.fromisoformat(i["seen_at"]), i.get("shared", True) is True)
                     for cid, i in (row.get("instances") or {}).items()
                     if not cid or CONTAINER_ID.fullmatch(cid)
                 }
@@ -712,6 +763,8 @@ class Registry:
                         int(row.get("gpu", 0)),
                         datetime.fromisoformat(row["announced_at"]),
                         datetime.fromisoformat(row["seen_at"]),
+                        # Saved before approvals existed: it already had the tokens, so an upgrade keeps it working.
+                        row.get("approved", True) is True,
                     )
         operator = data.get("operator") or {}
         for n, row in (operator.get("nodes") or {}).items():
@@ -758,6 +811,25 @@ def _same_secret(a: str | None, b: str | None) -> bool:
     return hmac.compare_digest(a.encode(errors="surrogatepass"), b.encode(errors="surrogatepass"))
 
 
+def _targets(manifest: TenantManifest) -> frozenset[tuple[object, ...]]:
+    """What decides where a tenant's admin token is sent: each resident's address and auth, and the node of one that
+    runs as a host process (no container). Hints such as ``vram_mb`` are left out, so two instances of a tenant whose
+    manifests differ only there (version skew, per-host copies) do not count as a takeover of each other."""
+    return frozenset(
+        (
+            r.name,
+            r.adapter,
+            r.target,
+            r.container,
+            r.port,
+            r.base_url,
+            r.admin_auth,
+            None if r.container else manifest.node,
+        )
+        for r in manifest.residents
+    )
+
+
 def _fingerprint(services: list[ServiceConfig]) -> list[str]:
     return [s.model_dump_json() for s in services]
 
@@ -772,6 +844,9 @@ def _agent_url(url: str) -> str:
         raise RegistrationError("agent_url must be an http:// or https:// URL with a host")
     if parts.username or parts.password or parts.query or parts.fragment:
         raise RegistrationError("agent_url must not carry credentials, a query or a fragment")
+    if any(not c.isprintable() or c.isspace() for c in url):
+        # An operator approves a node by reading this address (ADR-0021): it must look like the host it reaches.
+        raise RegistrationError("agent_url must not contain spaces or control characters")
     return url.rstrip("/")
 
 

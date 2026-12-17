@@ -13,17 +13,23 @@ need `IRIS_AGENT_TOKEN` and are off while it is unset. They apply only to contai
 `argus.iris.manage=true`. Neither the broker's config nor a registered manifest can widen that.
 
 **The broker (:8120).** Reads are open, except the peer lookup. Every route that changes something (leases, tenant
-registration, warm, evict, forgetting a node) and the peer lookup need `ARGUS_GPU_BROKER_TOKEN`, and are refused (403)
+registration, warm, evict) and the peer lookup need `ARGUS_GPU_BROKER_TOKEN`, and are refused (403)
 while it is unset (ADR-0013). The `/operator` routes, which change iris's own services and nodes and probe addresses
 from the broker, need a separate token, `IRIS_OPERATOR_TOKEN`, that callers never hold, and are closed while it is
-unset (ADR-0015). Browser writes from other origins are refused.
+unset (ADR-0015). So does forgetting an announced node: its name is then free for another address, and the node's
+services and their admin tokens follow it (ADR-0020). Browser writes from other origins are refused.
 
 **Two tokens.** Callers' and agents' tokens are separate, so a caller cannot act on containers directly. Announcing a
 node needs the agent token.
 
 **Registered services.** The broker never contacts a host a caller named: a service's address comes from the agent's
 inventory. A registered tenant's admin token goes only to that tenant's services and is stored in
-`$IRIS_STATE_DIR/registrations.json` with mode 0600.
+`$IRIS_STATE_DIR/registrations.json` with mode 0600. Callers share one token, so one can register under another
+tenant's name, but a manifest with other residents does not inherit the tokens sent before it. Agents share one too,
+so a node that announces itself gets no admin token until an operator approves it (ADR-0021).
+
+**Mounting the Docker socket `:ro` is not a restriction.** It protects the socket file, not the API behind it. The
+standalone agent is kept to `127.0.0.1` whatever `IRIS_BIND` says, and has no token, so it takes no container action.
 
 **Ports bind to localhost by default.** In compose, `HOST_IP` overrides it (a private address; the broker needs to
 reach the agents). Outside Docker, use `IRIS_HOST` and `IRIS_AGENT_HOST`, or `--host`. The image listens on all

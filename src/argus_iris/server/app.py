@@ -3,7 +3,8 @@
 Serve with ``argus-iris serve`` or ``uvicorn --factory argus_iris.server.app:create_app``. The lease routes are
 DESIGN.md's "API (v1)" with argus-cortex's wire models; admission is :mod:`argus_iris.broker.leases`' (``observe``
 or ``enforce``). Every write passes the shared WriteGuard and needs ``Authorization: Bearer $ARGUS_GPU_BROKER_TOKEN``
-(``check_caller``); with that token unset the broker refuses them (ADR-0013). Test the lease routes with argus-cortex's
+(``check_caller``), or the operator token on ``/operator`` and ``DELETE /nodes/{name}`` (``check_operator``); with
+that token unset the broker refuses them (ADR-0013). Test the lease routes with argus-cortex's
 own ``BrokerCoordinator`` over ``httpx.ASGITransport``.
 
 ``/health`` is argus-cortex's ``install_health``: ``ServiceHealth`` plus the broker's own fields through ``extra`` (the
@@ -61,6 +62,12 @@ log = structlog.get_logger("argus_iris.server")
 SSE_KEEPALIVE_S = 15.0
 MAX_WAIT_S = 60.0  # longest a GET /leases/{id} is held; the client asks for 20 s
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+class NodeApproval(BaseModel):
+    """An operator's approval of an announced node: for the agent URL they saw, not whichever holds the name now."""
+
+    agent_url: str
 
 
 class NodeAnnouncement(BaseModel):
@@ -530,8 +537,10 @@ def create_app(
 
     @app.delete("/nodes/{name}")
     async def forget_node(name: str, authorization: str | None = Header(default=None)) -> dict:
-        """Forget an announced node (a host taken out of service). Configured nodes stay: edit the config file."""
-        check_caller(authorization)
+        """Forget an announced node (a host taken out of service, or moved to another address). Needs the operator
+        token: a forgotten name is free for any agent to announce elsewhere, and the node's services and their
+        tenants' admin tokens follow it (ADR-0012, ADR-0020). Configured nodes stay: edit the config file."""
+        check_operator(authorization)
         if name in broker.registry.file_nodes:
             raise HTTPException(409, f"node {name!r} is in the config file")
         if name in broker.registry.operator_nodes:
@@ -585,6 +594,23 @@ def create_app(
             raise HTTPException(404, f"no operator node {name!r}")
         broker.reconcile()
         return {"node": name, "removed": True}
+
+    @app.post("/operator/nodes/{name}/approve")
+    async def approve_node(name: str, body: NodeApproval, authorization: str | None = Header(default=None)) -> dict:
+        """Let an announced node's services have their tenants' admin tokens (ADR-0021). ``agent_url`` is the address
+        the operator saw: 409 when the node is at another now, or was not announced; 404 for an unknown one."""
+        check_operator(authorization)
+        try:
+            changed = broker.registry.approve_node(name, body.agent_url)
+        except KeyError:
+            raise HTTPException(404, f"no announced node {name!r}") from None
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except RegistrationError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if changed:
+            broker.reconcile()
+        return {"node": name, "approved": True, "changed": changed}
 
     @app.put("/operator/services/{service_id}")
     async def put_operator_service(

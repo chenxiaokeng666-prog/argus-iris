@@ -1,0 +1,101 @@
+"""`.octopus/scripts/render-config.sh` leaves the config readable by the image's user.
+
+Since 0.3.0 the image runs as uid 8120 in group argus, not root, and both the release's `check` and the broker read
+the rendered files. They must be group `IRIS_SECRETS_GID`, mode 640, including a live `iris.yaml` an older release
+wrote, which deploy-broker.sh keeps when the new one is the same. The deploy root must not be in that group: it holds
+secrets/broker.env too (ADR-0011), so the check mounts the four files singly.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / ".octopus" / "scripts" / "render-config.sh"
+
+
+def _other_group() -> int | None:
+    """A group the test user is in other than its primary one, so a missed chgrp shows."""
+    others = [g for g in os.getgroups() if g != os.getegid()]
+    return others[0] if others else None
+
+
+@pytest.fixture
+def fake_docker(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker = bin_dir / "docker"
+    log = tmp_path / "docker.log"
+    docker.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" >>{log}\n[ "$1" = run ] && echo \'{{"approval": []}}\'\nexit 0\n'
+    )
+    docker.chmod(0o755)
+    return bin_dir
+
+
+def _render(tmp_path: Path, fake_docker: Path, root: Path, gid: int) -> None:
+    env = {
+        "PATH": f"{fake_docker}:{os.environ['PATH']}",
+        "IRIS_ENV": "staging",
+        "IRIS_TAG": "0.0.0",
+        "IRIS_DEPLOY_ROOT": str(root),
+        "IRIS_SECRETS_GID": str(gid),
+        "IRIS_CONFIG_BODY": "broker: {}",
+    }
+    subprocess.run(["bash", str(SCRIPT)], env=env, check=True, capture_output=True, text=True)
+
+
+def test_rendered_and_live_files_are_group_readable(tmp_path: Path, fake_docker: Path) -> None:
+    gid = _other_group()
+    if gid is None:
+        pytest.skip("the test user is in no second group to chgrp to")
+    root = tmp_path / "staging"
+    root.mkdir(mode=0o700)
+    live = root / "iris.yaml"
+    live.write_text("broker: {}\n")
+    live.chmod(0o600)
+
+    _render(tmp_path, fake_docker, root, gid)
+
+    assert root.stat().st_gid != gid  # secrets/ lives here too
+    assert stat.S_IMODE(root.stat().st_mode) == 0o750
+    for name in ("iris.yaml.next", "policy.yaml.next", "iris.yaml"):
+        st = (root / name).stat()
+        assert st.st_gid == gid, name
+        assert stat.S_IMODE(st.st_mode) == 0o640, name
+
+
+def test_live_file_mode_is_fixed_without_a_second_group(tmp_path: Path, fake_docker: Path) -> None:
+    root = tmp_path / "staging"
+    root.mkdir()
+    live = root / "policy.yaml"
+    live.write_text("residents: []\n")
+    live.chmod(0o600)
+
+    _render(tmp_path, fake_docker, root, os.getegid())
+
+    assert stat.S_IMODE(live.stat().st_mode) == 0o640
+
+
+def test_the_check_mounts_only_the_rendered_and_live_files(tmp_path: Path, fake_docker: Path) -> None:
+    root = tmp_path / "staging"
+    root.mkdir()
+    (root / "iris.yaml").write_text("broker: {}\n")
+    (root / "secrets").mkdir()
+
+    _render(tmp_path, fake_docker, root, os.getegid())
+
+    args = (tmp_path / "docker.log").read_text().splitlines()
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    assert mounts == [
+        f"{root}/iris.yaml.next:/cfg/iris.yaml.next:ro",
+        f"{root}/policy.yaml.next:/cfg/policy.yaml.next:ro",
+        f"{root}/iris.yaml:/cfg/iris.yaml:ro",
+    ]
+    assert args[args.index("--previous-config") + 1] == "/cfg/iris.yaml"
+    assert "--previous-policy" not in args  # there is no live policy yet

@@ -43,25 +43,36 @@ docker compose --progress quiet -p "$project" -f "$repo/deploy/$file" pull "$ser
 
 # broker.env: root-owned, group argus (gid 8120, the image user's group), mode 640, the one shape argus_cortex.settings
 # reads from a group-readable file. Written beside itself and renamed, so the broker never sees half a file. Only the
-# names are printed. The broker copies its tokens in at start, so a changed file counts as a change below. Given no
-# token at all, leave the file as it is: a run by hand without them must not empty the broker's tokens.
+# names are printed. The broker copies its tokens in at start, so a changed file counts as a change below. A run
+# replaces only the tokens it is given: whatever else the file holds stays, so a run without them, or with some, never
+# takes one away. Remove a token by editing the file.
 tokens_changed=0
 if [ -n "${secrets:-}" ] && [ "${#token[@]}" -eq 0 ]; then
   echo "broker.env: no tokens given, left as it is"
 elif [ -n "${secrets:-}" ]; then
   install -d -m 0750 -g "$(var IRIS_SECRETS_GID 8120)" "$secrets"
+  old=""
+  if [ -f "$secrets/broker.env" ]; then old=$(cat "$secrets/broker.env"); fi  # unreadable: stop here, replace nothing
   next=$(mktemp "$secrets/.broker.env.XXXXXX")
   chmod 0640 "$next"; chgrp "$(var IRIS_SECRETS_GID 8120)" "$next"
-  names=()
+  names=() kept=()
+  # A line that sets $1, however argus_cortex.settings lets it be written (indented, `export`, spaces around the `=`).
+  sets() { printf '^[[:space:]]*(export[[:space:]]+)?(%s)[[:space:]]*=' "$1"; }
   for t in "${TOKEN_NAMES[@]}"; do
-    if [ -n "${token[$t]:-}" ]; then printf '%s=%s\n' "$t" "${token[$t]}" >>"$next"; names+=("$t"); fi
+    if [ -n "${token[$t]:-}" ]; then names+=("$t"); elif grep -qE "$(sets "$t")" <<<"$old"; then kept+=("$t"); fi
   done
+  # The old file first, in its own order, less the lines that set a given token; the given tokens last. The broker
+  # takes a name's last line, so a line the pattern misses (a no-break space, a lone CR) cannot outlive the new token,
+  # and a first line keeps its place (a BOM stays where the parser accepts it).
+  given=$(IFS='|'; printf '%s' "${names[*]}")
+  if [ -n "$old" ]; then grep -vE "$(sets "$given")" <<<"$old" >>"$next" || true; fi
+  for t in "${names[@]}"; do printf '%s=%s\n' "$t" "${token[$t]}" >>"$next"; done
   if [ -f "$secrets/broker.env" ] && cmp -s "$secrets/broker.env" "$next"; then
     rm -f "$next"
   else
     mv -f "$next" "$secrets/broker.env"; tokens_changed=1
   fi
-  echo "broker.env: ${names[*]:-no tokens}"
+  echo "broker.env: ${names[*]}${kept[*]:+ (kept from the file: ${kept[*]})}"
 fi
 
 # Swap only once the image is here, and file by file, so a retry of this step (a failed pull or up) picks up where it

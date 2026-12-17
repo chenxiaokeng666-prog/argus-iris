@@ -280,12 +280,19 @@ container on their hosts (`inventory` in the snapshot, with compose labels and p
 the node whose agent has its container, at that node's host and the container's published port (`port` disambiguates).
 The caller's host is never trusted, so a registration cannot point the broker, or a token, anywhere but a node. The
 admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-Token`) and goes only to that tenant's
-services. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
+services. The caller token is shared and the container id (`X-Argus-Container-Id`) is the caller's word, so neither
+proves who is registering. What holds instead: a token goes only where its own sender's registration pointed it. A
+process that registered from a container gets its own token there or none, and a manifest that changes the tenant's
+residents inherits no token from the one before (an earlier sender's still goes to that sender's own container, unless
+that is on the host's network, where the manifest's port could be any process on the host). So a
+caller using another tenant's name can disturb that tenant's services, but cannot have its token sent to a container of
+the caller's choosing. Configured entries win. A sign-off (`DELETE /tenants/{t}`, sent on every client shutdown) lapses the
 registration; its services stay while their containers exist, since iris may have stopped them, and go when the
 container is removed. Agents announce themselves the same way (`POST /nodes`, with the agent token), so a new GPU host
 needs no broker config. An announcement cannot move a known node to another URL, lapsed or not (409): the node's
 services and their admin tokens would follow it, and the shared agent token does not say it is the same agent. An
-operator forgets it first (`DELETE /nodes/{name}`, caller token; ADR-0012).
+operator forgets it first (`DELETE /nodes/{name}`, operator token; ADR-0012, ADR-0020). Nor does that token vouch for a
+new node, whose inventory is its own word: its services get no admin token until an operator approves it (ADR-0021).
 Starting a registered container still needs that host's consent: its agent's allowlist, or the
 `argus.iris.manage` label where the agent opted in to it (`IRIS_AGENT_MANAGE_LABEL`).
 
@@ -326,8 +333,9 @@ broker they are refused with 403 (ADR-0013).
 | `POST` | `/tenants` | Register a `TenantManifest` (headers `X-Argus-Admin-Token`, `X-Argus-Container-Id`); its residents become services where an agent reports their containers. |
 | `DELETE` | `/tenants/{tenant}` | Sign off: the registration lapses now. `?purge=true` drops it and its services at once. |
 | `GET` | `/services`, `/registry` | Every service with its origin (`config` or `tenant`); registered tenants with where each resident landed or why not, and nodes with theirs. |
-| `POST` | `/nodes` | An agent announces its node (agent token). `DELETE /nodes/{name}` forgets an announced one. |
+| `POST` | `/nodes` | An agent announces its node (agent token). `DELETE /nodes/{name}` forgets an announced one (operator token). |
 | `GET`, `PUT`, `DELETE` | `/operator`, `/operator/nodes/{name}`, `/operator/services/{id}` | Services and nodes an operator adds (operator token, not the caller's; ADR-0015). Kept in the state directory; the config file wins. |
+| `POST` | `/operator/nodes/{name}/approve` | Let an announced node's services have their tenants' admin tokens (operator token; ADR-0021). Body: the `agent_url` being approved. |
 | `POST` | `/operator/probe` | Whether the broker reaches a URL (name, TCP, HTTP), with what to try for the step that fails (operator token). |
 | `GET` | `/directory`, `/directory/{peer}`, `/directory/sd` | Service directory (#48): containers labelled `argus.peer` with URL and health; peer lookup (caller token); Prometheus http_sd. |
 | `GET` | `/nodes`, `/residents`, `/queue`, `/stats` | State for the dashboard and for operators. |

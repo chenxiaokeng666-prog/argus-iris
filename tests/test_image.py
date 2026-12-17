@@ -57,6 +57,13 @@ def test_brokers_do_not_override_the_image_user() -> None:
         assert spec["environment"]["IRIS_STATE_DIR"] == "/var/lib/argus-iris"
 
 
+def test_the_staging_broker_publishes_only_on_loopback() -> None:
+    spec = _compose("broker.staging.compose.yaml")["argus-iris-staging"]
+    assert spec["ports"] == ["127.0.0.1:${IRIS_STAGING_PORT:-8121}:8120"]
+    verify = (ROOT / ".octopus" / "scripts" / "verify.sh").read_text()
+    assert 'if [ "$env_name" = staging ]; then url="http://127.0.0.1:$port"' in verify
+
+
 IRIS_IMAGE = "ghcr.io/smk762/argus-iris:"
 SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")  # /var/run is a link to /run
 
@@ -103,6 +110,18 @@ def test_only_the_agent_runs_as_root_and_it_holds_the_docker_socket() -> None:
                 continue
             assert not _root(other), f"{file}: {name} runs as root"
             assert not _docker_socket(other), f"{file}: {name} mounts the Docker socket"
+
+
+def test_the_standalone_agent_stays_on_loopback() -> None:
+    """IRIS_BIND puts the broker on the LAN. The agent holds the Docker socket, so it must not follow, and a `:ro`
+    socket must not be mistaken for a restriction: it protects the file, not the API behind it."""
+    spec = _compose("standalone/compose.yaml")["agent"]
+    assert spec["environment"]["IRIS_AGENT_HOST"] == "127.0.0.1"
+    assert "IRIS_AGENT_TOKEN" not in spec["environment"]  # without one the agent refuses every container action
+    sockets = [v for v in spec["volumes"] if _docker_socket({"volumes": [v]})]
+    assert sockets == ["/var/run/docker.sock:/var/run/docker.sock"]
+    nodes = yaml.safe_load((ROOT / "deploy/standalone/iris.yaml").read_text())["nodes"]
+    assert [n["agent_url"] for n in nodes.values()] == ["http://127.0.0.1:9110"]
 
 
 def _unpinned(text: str | None = None) -> list[str]:

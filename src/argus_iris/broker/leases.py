@@ -82,6 +82,7 @@ log = structlog.get_logger("argus_iris.leases")
 FIRST_BEAT_S = 30.0  # a grant with no heartbeat by then is reclaimed (DESIGN.md, Liveness) ...
 UNPOLLED_MIN_S = 30.0  # ... and a queued request nobody has polled for 2 x wait_s (at least this) is dropped
 RETAIN_S = 600.0  # finished leases stay readable (and idempotent) this long
+OWNER_KEEP_S = 24 * 3600.0  # a forgotten or reclaimed lease id stays bound to its tenant this long, then is pruned
 ACTIVE: frozenset[str] = frozenset({"queued", "granted"})
 AGING_S = 300.0  # a queued lease gains one priority class per this long waited, so nothing starves
 EVICT_RETRY_S = 60.0  # a resident whose eviction was not confirmed is left alone this long
@@ -356,6 +357,10 @@ class LeaseBook:
         self._last_used: dict[tuple[str, str], datetime] = {}  # (node, model or service) -> when its last lease ended
         self._services: dict[str, str | None] = {}  # lease id -> the service it was granted on
         self._reclaimed: dict[str, datetime] = {}  # lease id -> when a stall reclaimed it (resume must not re-grant)
+        # Forgotten lease -> its tenant and when it was forgotten. Resume by anyone else stays a conflict for OWNER_KEEP_S,
+        # then the entry is pruned like _reclaimed's, so the map never grows with every lease ever handled. A restart
+        # clears it: an id the book has never stored is how a client re-attaches after one (DESIGN.md).
+        self._owner: dict[str, tuple[str, datetime]] = {}
         self._yield_since: dict[str, datetime] = {}  # lease id -> when it was first asked to yield (the reclaim clock)
         self._polling: Counter[str] = Counter()  # lease id -> long polls held open on it now (it is being polled)
 
@@ -431,23 +436,29 @@ class LeaseBook:
         self._constraints[lease_id] = constraints
         return rec
 
+    def _not_owner(self, req: LeaseRequest) -> None:
+        """Refuse a resume of a lease this book still knows belongs to someone else, including after it was forgotten."""
+        rec = self.leases.get(req.resume or "")
+        forgotten = self._owner.get(req.resume or "")
+        owner = rec.tenant if rec is not None else forgotten[0] if forgotten else None
+        if owner is not None and owner != req.tenant:
+            raise LeaseConflict(f"lease {req.resume!r} belongs to another tenant")
+
     def _refuse_reclaimed(self, req: LeaseRequest, now: datetime) -> LeaseRecord:
         """A stalled lease that was reclaimed stays ended: its keepalive's resume gets the refusal back."""
-        rec = self.leases.get(req.resume or "")
-        if rec is not None and rec.tenant != req.tenant:
-            raise LeaseConflict(f"lease {req.resume!r} belongs to another tenant")
+        assert req.resume
+        self._not_owner(req)
+        rec = self.leases.get(req.resume)
         if rec is None:  # forgotten since: answer with a fresh refused record under the old id
-            rec = self._record(req, req.resume or "", now, resumed=True)
+            rec = self._record(req, req.resume, now, resumed=True)
             self._end(rec, "refused", now, reason="reclaimed: stalled with no GPU activity")
         return rec
 
     def _resume(self, req: LeaseRequest, now: datetime) -> LeaseRecord:
         """Re-attach running work under its old id: granted at once, whatever the book says (DESIGN.md, API)."""
         assert req.resume
+        self._not_owner(req)
         rec = self.leases.get(req.resume)
-        if rec is not None and rec.tenant != req.tenant:
-            # Re-attaching would keep another tenant's grant alive; re-recording would replace its lease.
-            raise LeaseConflict(f"lease {req.resume!r} belongs to another tenant")
         if rec is not None and rec.state == "granted":
             self._beat(rec, now)
             return rec
@@ -814,10 +825,13 @@ class LeaseBook:
                 if rec.state == "granted" and self._sample_own(rec) and self._on_change is not None:
                     self._on_change(rec)  # the dashboard only, like a heartbeat's figures
             elif not rec.active and rec.ended_at and (now - rec.ended_at).total_seconds() > RETAIN_S:
-                self._forget(rec)
+                self._forget(rec, now)
         for lid, when in list(self._reclaimed.items()):
-            if (now - when).total_seconds() > 24 * 3600:
+            if (now - when).total_seconds() > OWNER_KEEP_S:
                 del self._reclaimed[lid]
+        for lid, (_, when) in list(self._owner.items()):
+            if (now - when).total_seconds() > OWNER_KEEP_S:
+                del self._owner[lid]
         self._serve_queue(now)
 
     # --- footprint ---------------------------------------------------------------------------------------------
@@ -924,11 +938,12 @@ class LeaseBook:
         )
         self._changed(rec)
 
-    def _forget(self, rec: LeaseRecord) -> None:
+    def _forget(self, rec: LeaseRecord, now: datetime) -> None:
         self.leases.pop(rec.lease_id, None)
         self._services.pop(rec.lease_id, None)
         self._evicting.pop(rec.lease_id, None)
         self._constraints.pop(rec.lease_id, None)
+        self._owner[rec.lease_id] = (rec.tenant, now)
         # Only its own entry: a resumed record carries its request_id without owning it, and a newer lease made under
         # that id must stay the answer to a retry.
         if rec.request_id and self._by_request.get((rec.tenant, rec.request_id)) == rec.lease_id:

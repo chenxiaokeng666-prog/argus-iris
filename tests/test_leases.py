@@ -294,6 +294,43 @@ def test_resume_refuses_another_tenants_lease(world):
     assert book.leases[queued.lease_id] is queued and queued.tenant == "agent-composer"
 
 
+def test_a_forgotten_lease_cannot_be_taken_by_another_tenant(world):
+    book, _, clock = world
+    rec = ask(book, target="ollama:qwen3:8b", vram_mb=1000)
+    lid = rec.lease_id
+    clock.advance(100)
+    book.tick()
+    assert rec.state == "expired"
+    clock.advance(601)
+    book.tick()
+    assert lid not in book.leases
+    with pytest.raises(ValueError, match="another tenant"):
+        ask(book, tenant="intruder", resume=lid)
+    assert lid not in book.leases  # the refusal does not recreate it under the other tenant
+    back = ask(book, resume=lid)
+    assert (back.lease_id, back.tenant, back.state) == (lid, "agent-composer", "granted")
+    fresh = ask(book, tenant="intruder", resume="lost-in-a-restart")
+    assert (fresh.lease_id, fresh.tenant, fresh.state) == ("lost-in-a-restart", "intruder", "granted")
+
+
+def test_a_forgotten_leases_owner_is_pruned_after_a_day(world):
+    """The owner of a forgotten lease is kept a day, like a reclaimed id, so the book does not grow with every lease."""
+    book, _, clock = world
+    ids = []
+    for i in range(50):
+        rec = ask(book, request_id=f"r{i}")
+        book.release(rec.lease_id, LeaseRelease())
+        ids.append(rec.lease_id)
+    clock.advance(601)
+    book.tick()
+    assert len(book._owner) == 50
+    with pytest.raises(ValueError, match="another tenant"):
+        ask(book, tenant="intruder", resume=ids[0])
+    clock.advance(24 * 3600 + 1)
+    book.tick()
+    assert book._owner == {}
+
+
 def test_release_records_the_outcome(world):
     book, _, _ = world
     rec = ask(book)
@@ -357,7 +394,9 @@ def broker_with(nodes: dict[str, NodeState]) -> Broker:
 
 
 def coordinator(app, **kw) -> BrokerCoordinator:
-    return BrokerCoordinator("http://iris", tenant="agent-composer", async_transport=httpx.ASGITransport(app=app), **kw)
+    return BrokerCoordinator(
+        "https://iris", tenant="agent-composer", async_transport=httpx.ASGITransport(app=app), **kw
+    )
 
 
 async def test_cortex_client_takes_and_releases_a_lease(monkeypatch):
