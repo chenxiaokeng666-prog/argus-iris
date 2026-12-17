@@ -4,6 +4,12 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Added
+
+- Docs: [home-assistant.md](docs/home-assistant.md) says what to open when Home Assistant is on its own VLAN (one
+  broker per fleet, the connections each layout needs, TLS across the boundary, zeroconf not crossing subnets), and
+  [operating.md](docs/operating.md) has an upgrade order from 0.2.x and a `registrations_unreadable` entry.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added
