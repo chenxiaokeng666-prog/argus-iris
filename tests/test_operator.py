@@ -376,14 +376,15 @@ class _Chunks(httpx.AsyncByteStream):
 
 
 class _CountingTransport(httpx.AsyncBaseTransport):
-    def __init__(self, chunks: list[bytes]) -> None:
+    def __init__(self, chunks: list[bytes], headers: dict[str, str] | None = None) -> None:
         self.counter = {"read": 0}
         self.chunks = chunks
+        self.headers = headers or {"content-type": "application/json"}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
-            headers={"content-type": "application/json"},
+            headers=self.headers,
             stream=_Chunks(self.chunks, self.counter),
         )
 
@@ -439,6 +440,16 @@ async def test_the_probe_never_inflates_a_compressed_body():
     import gzip  # noqa: PLC0415
 
     body = gzip.compress(gzip.compress(b'{"status":"ok"}'))
+    transport = _CountingTransport(
+        [body],
+        headers={"content-type": "application/json", "content-encoding": "gzip, gzip"},
+    )
+    accept_server, accept_port = await _port_that_accepts()
+    async with accept_server, httpx.AsyncClient(transport=transport) as client:
+        out = await probe(f"http://127.0.0.1:{accept_port}/health", client)
+    assert out.status == 200 and out.health_contract is None  # never inflated, so never parsed
+    assert transport.counter["read"] == 0
+
     server, port = await serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip, gzip\r\n"
         b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
