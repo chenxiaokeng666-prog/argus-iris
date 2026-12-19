@@ -80,8 +80,8 @@ scheduler and uses `croniter` for windows. No Redis.
 ### Broker
 
 One instance, on one host. Holds the authoritative state in memory (appending lease and job events to SQLite is
-planned). After a restart, clients re-attach on their next heartbeat (the heartbeat carries the lease's
-fields), so no external queue store is needed.
+planned). After a restart, a client whose heartbeat gets `404` re-attaches with `POST /leases` and `resume=<id>` (the
+heartbeat carries only `peak_vram_mb`, not the lease's fields), so no external queue store is needed.
 
 **Restart grace.** For one heartbeat interval after start-up iris does not know which leases are still running, so it
 admits only against NVML free memory (no ledger credit) until the interval has passed. Queued requests are lost on a
