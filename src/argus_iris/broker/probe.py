@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 DOCS = [
     "https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#troubleshooting",
@@ -38,7 +38,11 @@ class Step(BaseModel):
 
 class Hint(BaseModel):
     problem: str
-    try_: list[str] = Field(default_factory=list, serialization_alias="try")
+    try_: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("try", "try_"),
+        serialization_alias="try",
+    )
 
 
 class ProbeResult(BaseModel):
