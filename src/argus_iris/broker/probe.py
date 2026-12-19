@@ -164,9 +164,8 @@ async def _fetch_limited(
     """
     headers = {"Accept-Encoding": "identity"}
     async with client.stream("GET", url, headers=headers, timeout=timeout_s, follow_redirects=False) as resp:
-        body = await _read_capped(resp, MAX_BODY_BYTES)
-        if resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
-            body = b""
+        compressed = resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity")
+        body = b"" if compressed else await _read_capped(resp, MAX_BODY_BYTES)
         return resp.status_code, resp.headers.get("content-type"), resp.headers.get("location"), body
 
 
