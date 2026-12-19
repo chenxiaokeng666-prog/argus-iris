@@ -460,7 +460,20 @@ async def test_the_probe_never_inflates_a_compressed_body():
 
 
 async def test_deeply_nested_json_is_a_result_not_a_crash():
-    body = b"[" * 65536
+    # Closed, and no longer than the read cap. An unclosed run, or a longer body truncated to one, is only a decode
+    # error: CPython raises RecursionError for genuine nesting, which is the path this name claims to cover.
+    depth = probe_mod.MAX_BODY_BYTES // 2
+    body = b"[" * depth + b"]" * depth
+    server, port = await serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    )
+    async with server, httpx.AsyncClient() as client:
+        out = await probe(f"http://127.0.0.1:{port}/health", client)
+    assert out.ok and out.health_contract is None
+
+
+async def test_truncated_json_is_a_result_not_a_crash():
+    body = b"[" * probe_mod.MAX_BODY_BYTES
     server, port = await serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
     )
