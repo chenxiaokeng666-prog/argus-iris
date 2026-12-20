@@ -276,9 +276,9 @@ def create_app(
         task = asyncio.create_task(broker.run(), name="iris-broker-poll") if poll else None
         log.info("broker_started", nodes=sorted(config.nodes), services=[s.id for s in config.services])
         advertiser = Advertiser(advertise) if advertise else None  # zeroconf, only when serve was asked to (#157)
-        if advertiser:
-            await advertiser.start()
         try:
+            if advertiser:
+                await advertiser.start()
             yield
         finally:
             if advertiser:

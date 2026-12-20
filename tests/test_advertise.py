@@ -206,3 +206,24 @@ def test_serve_advertises_only_when_asked_and_reachable(
     if advertised:
         assert seen[0].port == 8123 and seen[0].host == host
     assert advertise.SERVICE_TYPE == "_argus-iris._tcp.local."
+
+
+def test_a_failing_advertiser_still_closes_the_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = Broker(BrokerConfig.model_validate(CONFIG), client=network())
+    closed = {"n": 0}
+    original = broker.aclose
+
+    async def closing() -> None:
+        closed["n"] += 1
+        await original()
+
+    broker.aclose = closing  # type: ignore[method-assign]
+
+    async def boom(self) -> None:  # noqa: ANN001
+        raise OSError("no multicast")
+
+    monkeypatch.setattr(Advertiser, "start", boom)
+    ad = Advertisement(name="garage", port=8120, host="0.0.0.0")  # noqa: S104
+    with pytest.raises(OSError, match="no multicast"), TestClient(create_app(broker=broker, poll=True, advertise=ad)):
+        pass
+    assert closed["n"] == 1
