@@ -9,6 +9,7 @@ import time
 
 import httpx
 import pytest
+from argus_cortex import utc_now
 from argus_cortex.gpu_wire import TenantManifest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
@@ -19,7 +20,7 @@ from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.probe import probe
 from argus_iris.broker.state import Broker
 from argus_iris.cli import app as cli
-from argus_iris.models import ContainerEntry, PortMap
+from argus_iris.models import ContainerEntry, NodeSnapshot, PortMap
 from argus_iris.server.app import create_app
 
 OP = {"Authorization": "Bearer op-tok"}
@@ -535,6 +536,51 @@ def test_a_moved_nodes_old_containers_do_not_send_a_tenants_token_to_the_new_add
 
     _move(client, "http://192.168.1.99:9110")  # nothing at the new address has reported anything yet
     assert not [s for s in broker.config.services if s.id == "xtts"]
+
+
+def test_a_poll_of_the_old_address_that_lands_after_a_move_is_dropped(env, monkeypatch):
+    broker = make_broker()
+    client = client_for(broker)
+    _move(client, "http://192.168.1.20:9110")
+    manifest = TenantManifest.model_validate(
+        {
+            "tenant": "argus-echo",
+            "residents": [
+                {
+                    "name": "xtts",
+                    "adapter": "argus-http",
+                    "container": "argus-echo-xtts",
+                    "vram_mb": 2000,
+                    "admin_auth": True,
+                }
+            ],
+        }
+    )
+    broker.registry.register(manifest, token="echo-admin")
+    old = NodeSnapshot(
+        node="lab",
+        taken_at=utc_now(),
+        agent_version="0",
+        gpus=[],
+        processes=[],
+        inventory=[
+            ContainerEntry(
+                id="a" * 64, name="argus-echo-xtts", running=True, ports=[PortMap(private=8141, public=8141)]
+            )
+        ],
+    )
+
+    async def moved_while_polling(cfg):
+        _move(client, "http://192.168.1.99:9110")  # the operator's edit, while the old host is still answering
+        return old, None
+
+    monkeypatch.setattr(broker, "_fetch_snapshot", moved_while_polling)
+    asyncio.run(broker.refresh("lab"))
+    broker.reconcile()
+    assert not [s for s in broker.config.services if s.id == "xtts"]
+    assert "lab" not in broker.registry.inventory
+    assert broker.nodes["lab"].agent_url == "http://192.168.1.99:9110"
+    assert not broker.nodes["lab"].reachable
 
 
 @pytest.mark.parametrize(
