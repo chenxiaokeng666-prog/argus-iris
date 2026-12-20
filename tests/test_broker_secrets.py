@@ -55,15 +55,30 @@ def test_no_secret_is_passed_through_the_broker_environment() -> None:
 SWITCHES = {"IRIS_GENERATE_CALLER_TOKEN": {"0", "1"}}
 
 
+def _environment(spec: dict) -> dict[str, str]:
+    """A service's ``environment`` as a mapping: compose also takes a list of ``KEY=VALUE`` (or bare ``KEY``)."""
+    env = spec.get("environment") or {}
+    if isinstance(env, list):
+        return {key: value for key, _, value in (str(item).partition("=") for item in env)}
+    return env
+
+
+def _leaked(spec: dict) -> list[str]:
+    env = _environment(spec)
+    return [
+        k for k in env if any(word in k.upper() for word in SECRET_WORDS) and str(env[k]) not in SWITCHES.get(k, set())
+    ]
+
+
+def test_the_secret_check_reads_a_list_form_environment() -> None:
+    spec = {"environment": ["ARGUS_API_TOKEN=abc", "IRIS_GENERATE_CALLER_TOKEN=1", "HF_TOKEN", "IRIS_PORT=8120"]}
+    assert _leaked(spec) == ["ARGUS_API_TOKEN", "HF_TOKEN"]
+
+
 def test_the_standalone_broker_passes_no_secret_either() -> None:
     compose = yaml.safe_load((ROOT / "deploy" / "standalone" / "compose.yaml").read_text())["services"]
     for name, spec in compose.items():
-        env = spec.get("environment") or {}
-        leaked = [
-            k
-            for k in env
-            if any(word in k.upper() for word in SECRET_WORDS) and str(env[k]) not in SWITCHES.get(k, set())
-        ]
+        leaked = _leaked(spec)
         assert not leaked, f"standalone {name} puts {leaked} in the container environment"
         assert "env_file" not in spec, f"standalone {name} reads an env_file into its environment"
 
