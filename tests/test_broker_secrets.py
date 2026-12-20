@@ -48,7 +48,11 @@ def test_no_secret_is_passed_through_the_broker_environment() -> None:
     env = _broker()["environment"]
     leaked = [name for name in env if any(word in name.upper() for word in SECRET_WORDS)]
     assert not leaked, f"broker.compose.yaml puts {leaked} in the container environment (docker inspect shows it)"
-    assert not [v for v in env.values() if "${" in str(v)], "the broker environment interpolates host variables"
+    # IRIS_ALLOWED_HOSTS is a list of DNS names, not a secret: that exact expression, under that name, and no other.
+    interpolated = {k: v for k, v in env.items() if "${" in str(v)}
+    if interpolated.get("IRIS_ALLOWED_HOSTS") == "${IRIS_ALLOWED_HOSTS:-}":
+        del interpolated["IRIS_ALLOWED_HOSTS"]
+    assert not interpolated, "the broker environment interpolates host variables"
 
 
 # Variables whose names look secret but hold a switch: their value must be one, never a token.

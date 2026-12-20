@@ -25,13 +25,16 @@ function freeName(taken) {
 }
 
 /** The command, on one line so it pastes into bash, PowerShell and cmd alike. A missing part shows as a capitalised
- * placeholder. `name` and `broker` must have passed their fields' patterns: nothing else is quoted. */
-function pairCommand({ name, broker, token, version }) {
+ * placeholder. `name`, `address` and `broker` must have passed their fields' patterns: nothing else is quoted. */
+function pairCommand({ name, address, broker, token, version }) {
   // The agent of this broker's own release; a development build has no image of its own.
   const tag = /^\d+\.\d+\.\d+$/.test(version) ? version : "latest";
   return [
     "docker run -d --name iris-agent --restart unless-stopped",
-    "--user root --gpus all --pid host --cgroupns host -p 9110:9110",
+    "--user root --gpus all --pid host --cgroupns host",
+    "--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges",
+    // One address, never all of them: the agent holds the Docker socket, and Docker's ports bypass ufw.
+    `-p ${address || "GPU-MACHINE-ADDRESS"}:9110:9110`,
     "-v /var/run/docker.sock:/var/run/docker.sock -v /sys/fs/cgroup:/sys/fs/cgroup:ro",
     "-e NVIDIA_DRIVER_CAPABILITIES=utility,compute",
     `-e IRIS_AGENT_NODE=${name || "NAME-FOR-THIS-GPU"}`,
@@ -42,14 +45,14 @@ function pairCommand({ name, broker, token, version }) {
 }
 
 const form = $("#pair-form");
-const { node: nameField, broker: brokerField } = form.elements;
+const { node: nameField, address: addressField, broker: brokerField } = form.elements;
 const state = { version: "", token: null };
 const typed = new Set(); // fields the person changed: never filled in again
 
 function render() {
   const valid = (f) => (f.validity.valid ? f.value.trim() : "");
   $("#snippet-agent").textContent = pairCommand({
-    name: valid(nameField), broker: valid(brokerField).replace(/\/+$/, ""), token: state.token, version: state.version,
+    name: valid(nameField), address: valid(addressField), broker: valid(brokerField).replace(/\/+$/, ""), token: state.token, version: state.version,
   });
 }
 function suggest(field, value) {
@@ -67,9 +70,9 @@ onTokenChange(({ proxied }) => {
 
 async function refresh() {
   const read = (path) => fetch(api(path)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  const [health, registry] = await Promise.all([read("health"), read("registry")]);
+  const [health, nodes] = await Promise.all([read("health"), read("nodes")]);
   state.version = health?.version ?? "";
-  if (Array.isArray(registry?.nodes)) suggest(nameField, freeName(registry.nodes.map((n) => n.name)));
+  if (Array.isArray(nodes)) suggest(nameField, freeName(nodes.map((n) => n.name)));
   render();
 }
 

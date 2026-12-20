@@ -310,7 +310,8 @@ def candidates(
         return [Candidate(n, config.nodes[n].gpu) for n in names], None
 
     name = target_service(rec.target)
-    services = [s for s in config.services if s.answers(name)]
+    # A service no operator has approved is one iris does not manage yet: it gets no lease placed on it (ADR-0025).
+    services = [s for s in config.services if s.answers(name) and not s.pending]
     services = [s for s in services if (not wanted or s.node == wanted) and _meets(nodes.get(s.node), constraints)]
     if not services:
         return [], f"no configured service serves {rec.target}" + (f" on {wanted}" if wanted else "")
@@ -934,6 +935,7 @@ class LeaseBook:
         }
         wanted = _model_key(target_model(rec.target))
         mine = _rank(rec.priority)
+        pending = {s.id for s in self.config.services_on(where.node) if s.pending}
         eligible: list[Resident] = []
         freed_keys = {self._use_key(o) for o in released or () if o.node == where.node}
         for r in state.residents:
@@ -943,6 +945,7 @@ class LeaseBook:
             theirs = _rank(self._class_of(r))
             if (
                 r.source == ResidentSource.PROCESS  # no adapter to evict it
+                or r.service in pending  # iris sends it nothing until an operator approves it
                 or (r.tenant is not None and r.tenant == rec.tenant)  # the tenant's own: evicting it is self-defeating
                 or (r.source == ResidentSource.EXTERNAL and not self._stoppable(r))
                 or (not freed_up and (r.busy or r.idle_s is None or r.idle_s < self.config.admission_min_idle_s))

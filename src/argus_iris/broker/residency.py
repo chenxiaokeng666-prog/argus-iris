@@ -351,8 +351,10 @@ class Residency:
             until = self._cooldown.get(r.id)
             if until and now < until:
                 continue
-            self._cooldown[r.id] = now + timedelta(seconds=COOLDOWN_S)
             svc = self._service(r)
+            if svc is not None and svc.pending:
+                continue  # no operator approved it: nothing to try, and nothing to log every cooldown
+            self._cooldown[r.id] = now + timedelta(seconds=COOLDOWN_S)
             if v.next == "restart":
                 if svc is None or not svc.container or (r.node, svc.container) in restarted:
                     continue

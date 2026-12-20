@@ -54,13 +54,20 @@ script exports the variables and calls one of them (see [Steps](#steps)).
    | `IRIS_BROKER_URL` | the production broker's URL | Production |
    | `IRIS_AGENT_CONTAINERS` | e.g. `comfyui` | per target |
    | `IRIS_AGENT_TOKEN`, `ARGUS_GPU_BROKER_TOKEN`, `IRIS_OPERATOR_TOKEN`, `ARGUS_ADMIN_TOKEN`, `RAG_CHAT_API_KEY` | | Production only |
+   | `IRIS_AGENT_READ_TOKEN` | the read token derived from `IRIS_AGENT_TOKEN` (below) | Staging only |
+   | `IRIS_ALLOWED_HOSTS` | DNS names iris is reached by, if not private ones ([SECURITY.md](../SECURITY.md)) | |
 
    The deploy step writes the production tokens to `$IRIS_DEPLOY_ROOT/secrets/broker.env` (root, group 8120, mode
    640) and the broker reads them from there, not from its container environment
    ([ADR-0011](../docs/adr/0011-the-broker-reads-its-tokens-from-a-broker-only-file.md)); a changed token restarts it.
    Clearing a variable here does not remove its token: the step keeps what it is not given, so delete the line there.
-   Staging gets no secrets on purpose: the staging broker runs with `IRIS_REPORT_ONLY=1` and no tokens, so it can
-   read everything and change nothing.
+   Staging gets no secret that changes anything: the broker runs with `IRIS_REPORT_ONLY=1`, and its one token reads
+   agents' `/snapshot` and can do nothing else ([ADR-0024](../docs/adr/0024-admin-reads-and-agent-snapshots-need-a-token.md)).
+   Without it, staging cannot read an agent that has a token, and Verify fails. To make it, with `IRIS_AGENT_TOKEN` set:
+
+   ```sh
+   python3 -c 'import hashlib, hmac, os; print(hmac.new(os.environ["IRIS_AGENT_TOKEN"].encode(), b"argus-iris:agent-read:v1", hashlib.sha256).hexdigest())'
+   ```
 
    Edit the process and the non-sensitive variables as OCL in this repo, not in the Octopus UI: a UI save commits
    with the signed-in user's name and email (the login), and pushes at once.

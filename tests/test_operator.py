@@ -83,9 +83,13 @@ def test_an_operator_adds_a_node_and_a_service_that_survive_a_restart(env):
     assert [s["id"] for s in view["services"]] == ["comfy-lab"] and [n["name"] for n in view["nodes"]] == ["lab"]
     assert (view["nodes"][0]["reserve_mb"], view["nodes"][0]["headroom_mb"]) == (1000, 512)  # the edit form keeps them
     assert view["config_file"] == {"nodes": ["gpu0"], "services": ["ollama"]}
-    for body in (client.get("/services").text, client.get("/operator", headers=OP).text, client.get("/config").text):
+    for body in (
+        client.get("/services").text,
+        client.get("/operator", headers=OP).text,
+        client.get("/config", headers=OP).text,
+    ):
         assert "svc-secret" not in body
-    shown = client.get("/config").json()  # the file as loaded, without what operators added
+    shown = client.get("/config", headers=CALLER).json()  # the file as loaded, without what operators added
     assert set(shown["nodes"]) == {"gpu0"} and [s["id"] for s in shown["services"]] == ["ollama"]
 
     again = make_broker()  # a restart reads them back, token included
@@ -573,7 +577,7 @@ def test_a_poll_of_the_old_address_that_lands_after_a_move_is_dropped(env, monke
         ],
     )
 
-    async def moved_while_polling(cfg):
+    async def moved_while_polling(name, cfg):
         _move(client, "http://192.168.1.99:9110")  # the operator's edit, while the old host is still answering
         return old, None
 
