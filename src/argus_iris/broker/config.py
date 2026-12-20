@@ -83,7 +83,9 @@ class ServiceConfig(BaseModel):
         return target is not None and target in (self.id, self.adapter, *self.serves)
 
     def headers(self) -> dict[str, str]:
-        token = os.environ.get(self.token_env, "") if self.token_env else ""
+        # Stripped: a trailing newline makes an illegal header, and the client's error for that quotes the token into
+        # the service's ``error`` on the read routes.
+        token = os.environ.get(self.token_env, "").strip() if self.token_env else ""
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     @field_validator("base_url")

@@ -85,7 +85,8 @@ Without it iris reports the server and never evicts it. In router mode, `evict_b
 **Start it with `--metrics`.** iris reads whether it is busy from `/metrics`, which does not count as use of the
 server. Without it iris falls back to `/slots`, and llama.cpp restarts its `--sleep-idle-seconds` timer on every such
 read: **a server polled that way never goes to sleep**. With neither (`--no-slots` and no `--metrics`) iris cannot tell,
-treats the server as busy and never evicts it. A sleeping model is not asked either way.
+treats the server as busy and never evicts it. A server that does not answer (hung, a wrong key) counts as busy too.
+A sleeping model is not asked either way.
 
 iris does not load models: the router loads one on the next request for it. So a pinned llama.cpp resident is never
 evicted, but is not restored if something else unloads it.

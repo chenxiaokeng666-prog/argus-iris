@@ -7,12 +7,14 @@ ComfyUI is, since the agent cannot tell which of a router's processes holds whic
 
 Busy comes from ``/metrics`` (``--metrics``), which does not count as use of the server. Without it iris reads
 ``/slots``, which does: llama.cpp restarts its ``--sleep-idle-seconds`` timer on every read, so a server polled that
-way never sleeps. Neither is asked of a sleeping model, which the read would wake. A server that will not say is busy.
+way never sleeps. Neither is asked of a sleeping model, which the read would wake. A server that will not say is busy,
+one that does not answer included: what it still holds on the GPU may be serving requests (its threads all taken).
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 import httpx
@@ -52,7 +54,8 @@ class LlamaCppAdapter:
                 raise ValueError("/props is not llama-server's")
             return await self._single(client, props)
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, AttributeError, TypeError, KeyError) as exc:
-            return unreachable(exc)  # a body not shaped like llama-server's is no reading either
+            # A body not shaped like llama-server's is no reading either. Down, and busy: nobody said it is idle.
+            return replace(unreachable(exc), busy=True)
 
     async def _single(self, client: httpx.AsyncClient, props: dict) -> ServiceReading:
         name, path = props.get("model_alias"), str(props["model_path"])
@@ -113,5 +116,5 @@ class LlamaCppAdapter:
             if resp.status_code != 200:
                 return 0, 0, f"/slots: HTTP {resp.status_code} (start llama-server with --metrics)"
             return sum(bool(s["is_processing"]) for s in resp.json()), 0, None
-        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, OverflowError) as exc:  # Overflow: a gauge of inf
             return 0, 0, f"{type(exc).__name__}: {exc}"[:200]

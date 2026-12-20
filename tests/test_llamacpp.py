@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
+from argus_cortex.gpu_wire import LeaseRequest
 
 from argus_iris.broker.actions import ActionError, evict_resident
 from argus_iris.broker.adapters import build_adapter
@@ -197,7 +198,7 @@ async def test_a_server_that_will_not_say_is_busy():
 async def test_props_that_are_not_a_ready_server(reply, up):
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: reply)) as client:
         reading = await build_adapter(ServiceConfig(**SVC)).read(client)
-    assert (reading.up, reading.busy) == (up, up)
+    assert (reading.up, reading.busy) == (up, True)
 
 
 async def test_router_evict_unloads_every_model_and_confirms_on_nvml():
@@ -270,3 +271,63 @@ async def test_idle_kill_reports_before_it_acts(router, note):
     assert (r.policy.note, r.policy.enforce, no_unload(r)) == (note, False, not router)
     await broker.residency.step()
     assert world.calls == []
+
+
+async def test_a_server_that_stops_answering_is_not_idle(monkeypatch):
+    monkeypatch.setenv("IRIS_AGENT_TOKEN", "t")
+    world = World(router=False)
+    handler = world.handler
+
+    def hung(request):
+        if request.url.host != "agent":
+            raise httpx.ReadTimeout("timed out")
+        return handler(request)
+
+    world.handler = hung  # its process still holds the card
+    broker = await broker_for(world, evict_by="stop")
+    (r,) = broker.nodes["gpu0"].residents
+    assert (r.busy, r.idle_s) == (True, None)
+    with pytest.raises(ActionError) as err:
+        await evict_resident(broker, r.id)
+    assert err.value.status == 409 and world.calls == []
+
+
+async def test_a_token_with_a_newline_is_not_quoted_into_the_error(monkeypatch):
+    monkeypatch.setenv("LLAMA_KEY", "sekret\n")
+    assert ServiceConfig(**SVC, token_env="LLAMA_KEY").headers() == {"Authorization": "Bearer sekret"}
+
+
+def lease(broker: Broker, target: str, **kw):
+    body = {"tenant": "t", "target": target, "vram_mb": 7000, "priority": "interactive"}
+    return broker.leases.request(LeaseRequest.model_validate(body | kw))
+
+
+async def enforcing(world: World, **svc) -> Broker:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(world.handler))
+    config = cfg(**svc).model_copy(update={"admission": "enforce", "admission_min_idle_s": 0})
+    policy = Policy.model_validate({"residents": [{"match": {"resident": "gpu0/llama"}, "enforce": True}]})
+    broker = Broker(config, client=client, policy=policy)
+    broker.leases._evict = lambda lease_id, ids: None
+    await broker.poll_once()
+    return broker
+
+
+async def test_a_loaded_model_is_not_counted_again_or_evicted_for_its_own_lease():
+    broker = await enforcing(World())
+    rec = lease(broker, "llama-cpp:tiny-a", vram_mb=7000, model_mb=6500)  # 500 MB of work beside the loaded model
+    assert rec.state == "granted"
+
+
+async def test_a_single_server_is_not_stopped_to_make_room_for_its_own_lease():
+    broker = await enforcing(World(router=False), evict_by="stop")
+    assert lease(broker, "llama-cpp:other", vram_mb=7500).state == "queued"
+    assert broker.leases._evicting == {}
+
+
+async def test_a_lease_naming_a_model_holds_the_whole_server():
+    broker = await enforcing(World())
+    rec = lease(broker, "llama-cpp:tiny-a", vram_mb=500)
+    (r,) = broker.nodes["gpu0"].residents
+    assert broker.leases.in_use(r)
+    broker.leases._end(rec, "released", broker.leases._clock())
+    assert broker.leases.last_used(r) is not None and broker.leases._class_of(r) == "interactive"

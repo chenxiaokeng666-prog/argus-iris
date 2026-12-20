@@ -197,12 +197,13 @@ function policyText(p) {
 }
 
 // Residents iris can evict: those read through an adapter, while they hold VRAM. Observed processes have none, and
-// an external service only when it is configured to be stopped (evict_by: stop).
+// an external service or a llama-server that is not a router only when it is configured to be stopped (evict_by: stop).
 function evictCell(r) {
   const cell = el("td", { class: "actions" });
   const freed = ["unloaded", "cpu"].includes(r.detail?.model_state);
-  const stop = r.source === "external" && serviceById(r.service)?.evict_by === "stop";
-  if (r.source === "process" || (r.source === "external" && !stop) || freed) return cell;
+  const fixed = r.source === "external" || (r.source === "llama-cpp" && r.detail?.server_mode !== "router");
+  const stop = fixed && serviceById(r.service)?.evict_by === "stop";
+  if (r.source === "process" || (fixed && !stop) || freed) return cell;
   const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "evict", text: stop ? "Stop" : "Evict", disabled: r.busy,
     title: r.busy ? "busy: iris never interrupts work"
       : stop ? "stop its container: its clients fall back elsewhere; Warm starts it again"

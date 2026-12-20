@@ -22,7 +22,7 @@ function el(tag, props = {}, ...kids) {
 
 const OPERATOR = { kind: "operator" };
 // What to probe for each adapter: the route its adapter reads first, so a pass means iris can read it too.
-const PROBE_PATH = { ollama: "/api/tags", comfyui: "/system_stats" };
+const PROBE_PATH = { ollama: "/api/tags", comfyui: "/system_stats", "llama-cpp": "/props" };
 const STEP = { parse: "Address", resolve: "Name", connect: "Connection", http: "HTTP" };
 // Fields a service row carries that are the broker's, not the operator's: never sent back.
 const DERIVED = ["id", "origin", "admin_token", "managed", "lapsed", "token_env"];
