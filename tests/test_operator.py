@@ -317,8 +317,10 @@ async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_ann
     broker.registry.announce("lab", "http://10.6.6.7:9110")  # another address proves nothing
     with pytest.raises(ActionError):
         await container_action(broker, svc, "start")
+    assert sent == []
     broker.registry.announce("lab", "http://10.6.6.6:9110")  # an agent with the token, at the node's own URL
     await container_action(broker, svc, "start")
+    assert len(sent) == 1 and sent[0].url.host == "10.6.6.6"
     assert sent[0].headers["Authorization"] == "Bearer agent-secret"
 
     broker.registry.put_operator_node(
@@ -326,6 +328,7 @@ async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_ann
     )  # moved: it has to prove itself again
     with pytest.raises(ActionError):
         await container_action(broker, svc, "start")
+    assert len(sent) == 1
 
 
 def operator_service(service_id: str):
