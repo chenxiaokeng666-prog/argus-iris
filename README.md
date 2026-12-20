@@ -99,9 +99,11 @@ Open **http://localhost:8120/ui/**. Within a few seconds you should see:
   `docker compose exec broker argus-iris token` for warm, evict and leases, and
   `docker compose exec broker argus-iris token --operator` for the **Manage** tab, where you add services and GPU hosts.
 
-Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the broker and agent are doing, and
+The standalone compose file listens on 127.0.0.1 only. Host networking on Docker Desktop, which that file needs,
+does not publish these ports on the LAN. `docker compose logs -f` shows what the broker and agent are doing, and
 `docker compose down` stops both. The tokens live in the `iris-state` volume with the registrations, so
-`docker compose down -v` deletes them, and the next start makes new ones.
+`docker compose down -v` deletes them, and the next start makes new ones. This loopback claim is that compose file
+only, not the multi-host setup below.
 
 **Without Docker** (Python 3.12+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
 
@@ -137,7 +139,8 @@ The image is `linux/amd64` and, from 0.4.0, `linux/arm64`. On Docker Desktop, tu
 One broker watches every GPU, and each GPU is a node. A machine with two cards still runs one agent: list two nodes
 in `iris.yaml` with the same `agent_url` and `gpu: 0` and `gpu: 1` (the NVML index, as `nvidia-smi -L` numbers them).
 For another host, the
-repository's [compose.yaml](https://github.com/smk762/argus-iris/blob/dev/compose.yaml) runs the broker and that host's agent with addresses on your LAN:
+repository's [compose.yaml](https://github.com/smk762/argus-iris/blob/dev/compose.yaml) runs the broker and that host's agent with addresses on your LAN.
+The multi-host agent listens on the LAN and holds the Docker socket:
 
 ```bash
 git clone https://github.com/smk762/argus-iris && cd argus-iris
