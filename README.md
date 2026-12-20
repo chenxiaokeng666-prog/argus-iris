@@ -117,7 +117,7 @@ IRIS_STATE_DIR="$PWD/state" IRIS_GENERATE_CALLER_TOKEN=1 \
 answers 403. Print one with `IRIS_STATE_DIR="$PWD/state" uvx --from 'argus-iris[server,cli]' argus-iris token -c iris.yaml`
 (add `--operator` for the Manage tab's).
 
-`pip install 'argus-iris[server,agent,cli]'` works too. Plain `pip install argus-iris` lacks the command line.
+`pip install 'argus-iris[server,agent,cli]'` works too. A plain `pip install argus-iris` includes the `argus-iris` command; `serve` needs the server extra and `agent` the agent extra.
 
 ## Platforms
 
