@@ -44,6 +44,8 @@ function el(tag, props = {}, ...kids) {
   n.append(...kids.filter((k) => k != null && k !== false));
   return n;
 }
+// A line only a touch screen shows, for an explanation a title tooltip gives a cursor (app.css .touch-hint).
+const touchHint = (text) => el("span", { class: "svc-err touch-hint", text });
 const noRows = (cols, text) => [el("tr", {}, el("td", { colSpan: cols, class: "none", text }))];
 
 // Narrow tables stack into cards; each cell carries its column's name for the label the CSS prints.
@@ -178,7 +180,8 @@ function renderResidents(node, state) {
       el("td", { class: "num", text: gb(r.vram_mb) }),
       el("td", { class: "num", "data-idle": idle ?? "", "data-at": Date.now(), text: dur(idle) }),
       el("td", { class: `state ${r.busy ? "busy" : ""}`, title: r.policy?.note ?? null }, st + exp,
-        pol ? el("span", { class: `svc-err ${r.policy.enforce ? "" : "would"}`, text: pol }) : null),
+        pol ? el("span", { class: `svc-err ${r.policy.enforce ? "" : "would"}`, text: pol }) : null,
+        r.policy?.note && !pol?.includes(r.policy.note) ? touchHint(r.policy.note) : null),
       evictCell(r));
   }) : noRows(7, "Nothing loaded on this GPU right now."));
 }
@@ -206,7 +209,7 @@ function evictCell(r) {
       : "free its VRAM (to CPU where the service can, else unload)" });
   btn.addEventListener("click", () => runAction(`residents/${r.id.split("/").map(encodeURIComponent).join("/")}/evict`, r.id,
     btn, cell, { busyLabel: stop ? "Stopping…" : "Evicting…", summary: evictSummary }));
-  cell.append(btn);
+  cell.append(btn, touchHint(btn.title));
   const prev = lastResult.get(r.id);
   if (prev) cell.append(prev.cloneNode(true));
   return cell;
@@ -221,7 +224,7 @@ function warmCell(id) {
   const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "warm", text: "Warm", title: warmHint(c) });
   btn.addEventListener("click", () => runAction(`services/${encodeURIComponent(id)}/warm`, `warm:${id}`, btn, cell,
     { busyLabel: "Warming…", summary: warmSummary }));
-  cell.append(btn);
+  cell.append(btn, touchHint(btn.title));
   const prev = lastResult.get(`warm:${id}`);
   if (prev) cell.append(prev.cloneNode(true));
   return cell;
@@ -240,7 +243,8 @@ function renderServices(node, state) {
     return el("tr", {},
       el("td", {}, s.id, c?.origin === "tenant" ? el("span", { class: "sub", text: `registered by ${c.tenant}` }) : null),
       el("td", { class: "meta", text: s.adapter }), status,
-      el("td", { class: "num", title: "running / pending", text: q }), warmCell(s.id));
+      el("td", { class: "num", title: "running / pending", text: q }, q === "–" ? null : touchHint("running / pending")),
+      warmCell(s.id));
   }) : noRows(5, "No services on this node. List ComfyUI, Ollama or others under services in iris.yaml."));
 }
 
@@ -336,8 +340,10 @@ function progressCell(l) {
 function renderLeases(name) {
   const node = document.getElementById(`node-${name}`);
   if (!node) return;
-  const rows = [...leases.values()].filter((l) => l.node === name)
-    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  // Granted first, by arrival; then the queued ones in the order the broker says it will serve them (`position`).
+  const rows = [...leases.values()].filter((l) => l.node === name).sort((a, b) =>
+    (a.state === "queued") - (b.state === "queued") || (a.position ?? Infinity) - (b.position ?? Infinity)
+      || Date.parse(a.created_at) - Date.parse(b.created_at));
   fill($("table.leases tbody", node), rows.length ? rows.map((l) => {
     const from = l.granted_at ?? l.created_at;
     // fits=false: admission would have refused it. Observe-only grants it anyway; the row says so.
@@ -368,6 +374,7 @@ function renderLeases(name) {
       progressCell(l),
       el("td", { class: `state ${over || stalled ? "busy" : ""}`, title: why || null }, st,
         stall ? el("span", { class: "svc-err", text: stall }) : null,
+        l.state === "queued" && l.position != null ? el("span", { class: "svc-err", text: `#${l.position + 1} in queue` }) : null,
         // A queued lease says what it waits for (evicting X, waiting for N MB): the point of looking at the queue.
         l.state === "queued" && l.reason ? el("span", { class: "svc-err", text: l.reason }) : null));
   }) : noRows(7, "No leases. A job that asks iris for GPU memory before it starts shows up here."));

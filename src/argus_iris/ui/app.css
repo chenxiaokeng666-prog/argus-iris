@@ -229,6 +229,15 @@ td.actions { text-align: end; }
 .svc-err { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs); max-width: 36ch; overflow-wrap: anywhere; white-space: normal; }
 .svc-err.would { font-style: italic; }
 .svc-err.alert { color: var(--dh-warn-ink); }
+/* A title tooltip needs a cursor. A touch screen reads the same words as a line instead (app.js touchHint). */
+.svc-err.touch-hint { display: none; }
+@media (hover: none), (pointer: coarse) {
+  .svc-err.touch-hint { display: block; font-weight: normal; }
+  td.num .touch-hint, td.actions .touch-hint { margin-inline-start: auto; }
+}
+/* No button, no line about it. */
+body[data-writes="off"] td.actions .touch-hint,
+body[data-report-only] td.actions .touch-hint { display: none; }
 
 td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs); font-weight: normal; overflow-wrap: anywhere; }
 .placements { list-style: none; margin: 0; padding: 0; display: grid; gap: .15rem; }
@@ -255,6 +264,7 @@ td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs);
   }
   td:first-child { font-weight: 600; }
   td:empty { display: none; }
+  td.num .touch-hint, td.actions .touch-hint { margin-inline-start: 0; }
 }
 
 /* ---------- connect ---------- */

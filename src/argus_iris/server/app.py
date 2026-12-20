@@ -18,7 +18,7 @@ import contextlib
 import hmac
 import json
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Literal
 
@@ -49,13 +49,14 @@ from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmR
 from argus_iris.broker.advertise import Advertisement, Advertiser
 from argus_iris.broker.caller_token import NoAgentToken, ensure_caller_token, pairing_token
 from argus_iris.broker.config import BrokerConfig, NodeConfig, OperatorService, ingress, load_config, report_only
-from argus_iris.broker.leases import LeaseConflict, LeaseRecord
+from argus_iris.broker.leases import LeaseBook, LeaseConflict, LeaseRecord
 from argus_iris.broker.policy import Policy, load_policy
 from argus_iris.broker.probe import ProbeResult, probe
 from argus_iris.broker.registry import NODE_NAME, NodeConflict, OperatorConflict, RegistrationError
 from argus_iris.broker.state import Broker
 from argus_iris.models import NodeState, Resident
 from argus_iris.read_surface import READ_SURFACE_VERSION, StreamReady
+from argus_iris.read_surface import LeaseRecord as ListedLease
 
 log = structlog.get_logger("argus_iris.server")
 
@@ -213,24 +214,55 @@ class PairingReply(BaseModel):
     token: str | None
 
 
+def listed(book: LeaseBook, recs: Iterable[LeaseRecord]) -> list[ListedLease]:
+    """*recs* as the read routes send them, each queued one with its place in the queue now."""
+    positions = book.positions()
+    return [ListedLease(**dict(r), position=positions.get(r.lease_id) if r.state == "queued" else None) for r in recs]
+
+
 async def event_stream(
     broker: Broker, ready: StreamReady, disconnected: Callable[[], Awaitable[bool]]
 ) -> AsyncIterator[str]:
     """``GET /events``: the current state, a ``ready`` that ends that replay, then each change (ReadEvents)."""
+    sent: dict[str, int | None] = {}  # queued lease id -> the position this stream last sent for it
+
+    def lease_events(recs: Iterable[LeaseRecord]) -> list[str]:
+        out = []
+        for rec in listed(broker.leases, recs):
+            if rec.state == "queued":
+                sent[rec.lease_id] = rec.position
+            else:
+                sent.pop(rec.lease_id, None)
+            out.append(f"event: lease\ndata: {rec.model_dump_json()}\n\n")
+        return out
+
+    def moved() -> list[str]:
+        """One lease changes another's place, and waiting does too, with no change to the lease that moved: send it
+        again. Looked at after every event and keepalive, so it is at most SSE_KEEPALIVE_S late."""
+        positions = broker.leases.positions()
+        stale = [i for i, p in positions.items() if i in sent and sent[i] != p]
+        return lease_events([broker.leases.leases[i] for i in stale])
+
     async with broker.subscribe() as queue:
         # Current state first, so a fresh page needs no separate fetch.
         for state in list(broker.nodes.values()):
             yield f"event: node\ndata: {state.model_dump_json()}\n\n"
-        for rec in broker.leases.active():
-            yield f"event: lease\ndata: {rec.model_dump_json()}\n\n"
+        for chunk in lease_events(broker.leases.active()):
+            yield chunk
         yield f"event: ready\ndata: {ready.model_dump_json()}\n\n"
         while not await disconnected():
             try:
                 kind, item = await asyncio.wait_for(queue.get(), SSE_KEEPALIVE_S)
             except TimeoutError:
                 yield ": keepalive\n\n"
-                continue
-            yield f"event: {kind}\ndata: {item.model_dump_json()}\n\n"
+            else:
+                if kind == "lease":
+                    for chunk in lease_events([item]):
+                        yield chunk
+                else:
+                    yield f"event: {kind}\ndata: {item.model_dump_json()}\n\n"
+            for chunk in moved():
+                yield chunk
 
 
 def same_host_allowed(refuse: Refuse) -> Refuse:
@@ -684,15 +716,17 @@ def create_app(
             rec = await leases.wait(rec.lease_id, min(req.wait_s, MAX_WAIT_S)) or rec
         return status_of(rec)
 
-    @app.get("/leases", response_model=list[LeaseRecord])
-    async def list_leases(node: str | None = None, tenant: str | None = None, all: bool = False) -> list[LeaseRecord]:
+    @app.get("/leases", response_model=list[ListedLease])
+    async def list_leases(node: str | None = None, tenant: str | None = None, all: bool = False) -> list[ListedLease]:
         """Leases queued or granted now; ``all=true`` adds the recently ended ones."""
         recs = leases.leases.values() if all else leases.active()
-        return [r for r in recs if (node is None or r.node == node) and (tenant is None or r.tenant == tenant)]
+        return listed(
+            leases, [r for r in recs if (node is None or r.node == node) and (tenant is None or r.tenant == tenant)]
+        )
 
-    @app.get("/queue", response_model=list[LeaseRecord])
-    async def queue() -> list[LeaseRecord]:
-        return sorted((r for r in leases.active() if r.state == "queued"), key=lambda r: r.created_at)
+    @app.get("/queue", response_model=list[ListedLease])
+    async def queue() -> list[ListedLease]:
+        return listed(leases, sorted((r for r in leases.active() if r.state == "queued"), key=lambda r: r.created_at))
 
     @app.get("/leases/{lease_id}", response_model=LeaseStatus)
     async def get_lease(lease_id: str, wait_s: float = Query(0.0, ge=0)) -> LeaseStatus:
