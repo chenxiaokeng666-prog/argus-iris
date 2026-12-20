@@ -55,8 +55,10 @@ function acceptPastedUrl(form, pathField) {
       if (u.scheme === "http" || u.scheme === "https") form.elements.scheme.value = u.scheme;
       host.value = u.host;
       if (u.port) form.elements.port.value = u.port;
-      if (pathField && u.path && u.path !== "/") form.elements[pathField].value = u.path;
-      form.dataset.base = pathField ? "" : basePath(u); // a pasted URL replaces the path an edited entry had
+      // A pasted path fills the path field, and is also the base: which one it is depends on the adapter picked.
+      form.dataset.pathPasted = pathField && u.path && u.path !== "/" ? "1" : "";
+      if (form.dataset.pathPasted) form.elements[pathField].value = u.path;
+      form.dataset.base = basePath(u); // a pasted URL replaces the path an edited entry had
       host.dispatchEvent(new Event("input", { bubbles: true }));
     } catch { /* not a URL after all: native validation says so */ }
   });
@@ -174,7 +176,13 @@ const svcForm = $("#service-form");
 const svcPathed = () => !PROBE_PATH[svcForm.elements.adapter.value]; // argus-http and external name their health path
 function svcBaseUrl() {
   const f = svcForm.elements;
-  return joinUrl(f.scheme.value, f.host.value, f.port.value, svcForm.dataset.base ?? "");
+  let base = svcForm.dataset.base ?? "";
+  // With a health path field, a pasted path went there. With a fixed probe path it is a proxy's prefix, less the probe
+  // path itself when that was pasted too.
+  if (svcPathed() && svcForm.dataset.pathPasted) base = "";
+  const fixed = PROBE_PATH[f.adapter.value];
+  if (fixed && base.endsWith(fixed)) base = base.slice(0, -fixed.length);
+  return joinUrl(f.scheme.value, f.host.value, f.port.value, base);
 }
 function svcProbeUrl() {
   const path = svcPathed() ? (svcForm.elements.health_path.value || "/health") : PROBE_PATH[svcForm.elements.adapter.value];
@@ -192,6 +200,7 @@ function openService(row = null) {
   svcForm.reset();
   svcForm.dataset.editing = row ? row.id : "";
   svcForm.dataset.base = "";
+  svcForm.dataset.pathPasted = "";
   $("#service-title").textContent = row ? `Edit ${row.id}` : "Add a service";
   const f = svcForm.elements;
   f.id.readOnly = Boolean(row);

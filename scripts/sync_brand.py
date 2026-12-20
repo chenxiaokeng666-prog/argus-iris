@@ -121,9 +121,13 @@ def _mapping(lock: dict, key: str) -> dict | None:
 
 def _git(repo: Path, *args: str) -> str:
     try:
-        out = subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+        out = subprocess.run(
+            ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, timeout=30
+        )
     except FileNotFoundError as exc:
         raise SystemExit("git is not on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(f"git {' '.join(args)} timed out in {repo}") from exc
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or "").strip()
         message = f"git {' '.join(args)} failed in {repo}"
@@ -242,6 +246,8 @@ def sync(cortex: Path, repo: Path) -> dict:
         dst = dest / dest_rel
         if dst.is_symlink() or not dst.is_file() or file_hash(dst) != digest:
             dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_symlink() or (dst.exists() and not dst.is_file()):
+                dst.unlink()
             dst.write_bytes(src.read_bytes())
             updated.append(f"{DEST}/{dest_rel}")
         files[dest_rel] = digest

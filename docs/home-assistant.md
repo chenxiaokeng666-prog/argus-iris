@@ -43,27 +43,27 @@ rest:
     sensor:
       - name: "GPU gpu0 VRAM used"
         unique_id: iris_gpu0_vram_used
-        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu.used_mb }}"
-        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu is not none }}"
+        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).gpu.used_mb }}"
+        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).get('gpu') is not none }}"
         unit_of_measurement: MiB
         device_class: data_size
         state_class: measurement
       - name: "GPU gpu0 VRAM free"
         unique_id: iris_gpu0_vram_free
-        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu.free_mb }}"
-        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu is not none }}"
+        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).gpu.free_mb }}"
+        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).get('gpu') is not none }}"
         unit_of_measurement: MiB
         device_class: data_size
         state_class: measurement
       - name: "GPU gpu0 loaded"
         unique_id: iris_gpu0_loaded
         value_template: >-
-          {{ (value_json | selectattr('name', 'eq', 'gpu0') | first).residents
+          {{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).residents
              | map(attribute='id') | join(', ') or 'nothing' }}
     binary_sensor:
       - name: "GPU gpu0 agent"
         unique_id: iris_gpu0_agent
-        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).reachable }}"
+        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).reachable }}"
         device_class: connectivity
   - resource: http://BROKER:8120/queue
     scan_interval: 30
@@ -108,7 +108,9 @@ it ([operating.md "Tokens"](operating.md#tokens)). Put it in `secrets.yaml`, wit
 iris_bearer: "Bearer PASTE-THE-CALLER-TOKEN-HERE"
 ```
 
-Then in `configuration.yaml`:
+Then in `configuration.yaml`. These send the token to the broker's address. Keep `http://` only when nobody else can
+observe the link (the broker on the same machine, or a private network you control). Otherwise put a TLS reverse proxy
+in front of the broker and use its `https://` URL.
 
 ```yaml
 rest_command:

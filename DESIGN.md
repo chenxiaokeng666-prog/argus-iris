@@ -80,12 +80,12 @@ scheduler and uses `croniter` for windows. No Redis.
 ### Broker
 
 One instance, on one host. Holds the authoritative state in memory (appending lease and job events to SQLite is
-planned). After a restart, clients re-attach on their next heartbeat (the heartbeat carries the lease's
-fields), so no external queue store is needed.
+planned). After a restart, a client whose heartbeat gets `404` re-attaches with `POST /leases` and `resume=<id>` (the
+heartbeat carries only `peak_vram_mb`, not the lease's fields), so no external queue store is needed.
 
 **Restart grace.** For one heartbeat interval after start-up iris does not know which leases are still running, so it
 admits only against NVML free memory (no ledger credit) until the interval has passed. Queued requests are lost on a
-restart; the client re-POSTs with the same idempotency key.
+restart; the client re-POSTs with the same `request_id`.
 
 **Fail-open is accepted.** When iris is down or unreachable, callers run uncoordinated: the cortex client falls back to
 its local coordinator, which for a remote target like ComfyUI gates nothing. darkroom then behaves as it did before
@@ -195,8 +195,10 @@ that ignores it is not killed, but from the first `yield_requested` iris stops e
 
 **Liveness.**
 
-- A retried `POST /leases` must not create a second lease. This needs a client-generated request id on
-  `LeaseRequest`, which has been asked of cortex.
+- A retried `POST /leases` must not create a second lease. `LeaseRequest.request_id` carries a client-generated id,
+  and the broker answers a repeated `(tenant, request_id)` with the lease it already made. It remembers this in memory,
+  so not across a restart. A client that gives up and falls back to its local lease leaves any grant iris made to be
+  reclaimed for want of a first heartbeat (below).
 - A queued request stays queued only while its client is polling it (`GET /leases/{id}?wait_s=`). One with no poll for
   about 2 × `wait_s` is dropped, not granted.
 - A grant that receives no first heartbeat within 30 s is reclaimed.
@@ -348,7 +350,10 @@ broker they are refused with 403 (ADR-0013).
 How the client reacts to errors constrains the status codes: a 5xx, a transport error or a `404` on `POST /leases`
 makes it fall back to its local lease; any other 4xx raises in the caller. So "busy" is always `queued`, never a 4xx.
 `LeaseRequest.priority` and `.preemptible` are `None` unless the caller set them; iris fills them from the manifest's
-kind, else `interactive` and not preemptible.
+kind, else `interactive` and not preemptible. For a tenant with a manifest, the kind's class (`interactive` for a kind
+it does not declare) is a ceiling: a higher class asked for is clamped down to it, so only a kind that declares
+`realtime` gets it, and a preemptible kind stays preemptible whatever the caller sends. An open policy window still
+sets the class.
 
 ## Client: argus-cortex
 
