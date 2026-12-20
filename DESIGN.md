@@ -111,7 +111,11 @@ Runs on every GPU host, in the same package behind an `[agent]` extra. It reads:
   - actions apply only to containers on the agent's own allowlist (`IRIS_AGENT_CONTAINERS`); a manifest POSTed to the
     broker can never widen it;
   - broker→agent calls carry a token separate from the callers' token;
-  - reads (`/snapshot`, `/metrics`, `/health`) need no token, so Prometheus can scrape them.
+  - publish the agent port on the monitoring network, or behind a loopback proxy. Not on the open LAN: reaching
+    it is host access, and the agent is root-equivalent through the Docker socket;
+  - Prometheus scrapes `/metrics` and `/health` only (the metric series). Those need no token. `/snapshot` is not a
+    scrape target. Its container inventory and published ports stay behind the broker→agent token (the read token
+    derived from `IRIS_AGENT_TOKEN`, or that token). With no token set, those fields are omitted.
 
 Units: every memory figure on the wire is MiB (NVML bytes / 2^20), named `*_mb` for continuity with existing code.
 
@@ -293,7 +297,8 @@ manifest to iris on startup; iris also accepts manifests from its config directo
 
 **Self-registration** (2026-11-23). Adding or removing a GPU service needs only the broker URL and token on the
 service. A registered manifest's residents become services without an `iris.yaml` entry: the agents report every
-container on their hosts (`inventory` in the snapshot, with compose labels and published ports), and a resident lands on
+container on their hosts (`inventory` in the snapshot, with compose labels and published ports; the broker reads that
+with the broker→agent token, and it is not on an open `/snapshot`), and a resident lands on
 the node whose agent has its container, at that node's host and the container's published port (`port` disambiguates).
 The caller's host is never trusted, so a registration cannot point the broker, or a token, anywhere but a node. The
 admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-Token`) and goes only to that tenant's

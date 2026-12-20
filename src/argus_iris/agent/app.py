@@ -1,10 +1,12 @@
 """iris-agent's FastAPI app: a polled snapshot, Prometheus metrics, and allow-listed container actions.
 
-Serves :9110: ``/snapshot`` (the read token of :mod:`argus_iris.agent_read`, when ``IRIS_AGENT_TOKEN`` is set),
-``/metrics``, ``/health`` and ``POST /containers/{name}/{start|stop|restart}``, gated by
-``IRIS_AGENT_TOKEN`` and the agent's own ``IRIS_AGENT_CONTAINERS`` allowlist. ``IRIS_AGENT_MANAGE_LABEL`` opts this
-host in to also allowing containers labelled ``argus.iris.manage=true``. The snapshot's ``inventory`` lists every
-container (ports, ``argus.*`` labels, ``managed``). With ``IRIS_BROKER_URL`` set the agent announces its node.
+Serves :9110: ``/snapshot``, ``/metrics``, ``/health`` and ``POST /containers/{name}/{start|stop|restart}``.
+Container actions need ``IRIS_AGENT_TOKEN`` and the agent's own ``IRIS_AGENT_CONTAINERS`` allowlist.
+``IRIS_AGENT_MANAGE_LABEL`` opts this host in to also allowing containers labelled ``argus.iris.manage=true``.
+``/snapshot``'s ``inventory`` (compose labels and published ports) is returned only to the broker→agent token
+(the read token of :mod:`argus_iris.agent_read`, or ``IRIS_AGENT_TOKEN`` itself). With no token set those fields
+are omitted: Prometheus scrapes ``/metrics``, not the snapshot. Publish the port on a monitoring network or behind
+a loopback proxy. With ``IRIS_BROKER_URL`` set the agent announces its node.
 """
 
 from __future__ import annotations
@@ -387,13 +389,19 @@ def create_app(settings: AgentSettings | None = None, *, agent: Agent | None = N
 
     @app.get("/snapshot", response_model=NodeSnapshot)
     async def snapshot(authorization: str | None = Header(default=None)) -> NodeSnapshot:
-        if settings.token and not (
+        # Inventory and published ports are a map of the host. They leave only with the broker→agent token.
+        # With no token configured there is nothing to present, so those fields are omitted. /metrics stays
+        # open: a scrape needs the series, not this snapshot.
+        authorized = bool(settings.token) and (
             check_bearer(authorization, agent_read.read_token(settings.token))
             or check_bearer(authorization, settings.token)
-        ):
+        )
+        if settings.token and not authorized:
             raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
         if agent.snapshot is None:
             raise HTTPException(503, "no sample yet")
+        if not authorized:
+            return agent.snapshot.model_copy(update={"inventory": None})
         return agent.snapshot
 
     # /health is argus-cortex's ServiceHealth, with the agent's own fields beside it. `status` keeps its meaning:

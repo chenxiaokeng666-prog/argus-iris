@@ -35,4 +35,7 @@ given the read token alone (`IRIS_AGENT_READ_TOKEN`), which starts and stops not
 - Bad: upgrade the broker before agents that have a token, or the old broker cannot read them.
 - Bad: a node added from Manage whose agent has a token is unreadable until the agent announces itself.
 - Still open: `/nodes`, `/services`, `/leases`, `/directory`, `/metrics` and the agent's `/metrics`, which names
-  containers and processes.
+  containers and processes. Prometheus scrapes those series, not `/snapshot`.
+- Inventory and published ports are omitted from `/snapshot` when the agent has no token, so an open poll is not a
+  map of the host's ports. The broker needs `IRIS_AGENT_TOKEN` (it sends the derived read token) to place services.
+  Publish the agent on the monitoring network or behind a loopback proxy.
