@@ -1006,8 +1006,10 @@ class LeaseBook:
         return rec
 
     def position(self, rec: LeaseRecord) -> int | None:
-        if rec.state != "queued":
-            return None
+        return self.positions().get(rec.lease_id) if rec.state == "queued" else None
+
+    def positions(self) -> dict[str, int]:
+        """Every queued lease's place in the queue, by lease id: 0 is served next."""
         now = self._clock()
         ready = self._queue(now)
         # Leases whose not_before is still ahead come after everything that may start now, soonest first.
@@ -1015,7 +1017,7 @@ class LeaseBook:
             (r for r in self.leases.values() if r.state == "queued" and r not in ready),
             key=lambda r: (r.not_before or now, r.created_at),
         )
-        return (ready + later).index(rec)
+        return {r.lease_id: i for i, r in enumerate(ready + later)}
 
     def heartbeat(self, lease_id: str, hb: Heartbeat) -> HeartbeatReply | None:
         """``None`` (404) for an unknown or expired lease: the client then re-attaches with ``resume``."""
