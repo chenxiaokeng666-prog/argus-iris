@@ -85,7 +85,7 @@ fields), so no external queue store is needed.
 
 **Restart grace.** For one heartbeat interval after start-up iris does not know which leases are still running, so it
 admits only against NVML free memory (no ledger credit) until the interval has passed. Queued requests are lost on a
-restart; the client re-POSTs with the same idempotency key.
+restart; the client re-POSTs with the same `request_id`.
 
 **Fail-open is accepted.** When iris is down or unreachable, callers run uncoordinated: the cortex client falls back to
 its local coordinator, which for a remote target like ComfyUI gates nothing. darkroom then behaves as it did before
@@ -195,8 +195,10 @@ that ignores it is not killed, but from the first `yield_requested` iris stops e
 
 **Liveness.**
 
-- A retried `POST /leases` must not create a second lease. This needs a client-generated request id on
-  `LeaseRequest`, which has been asked of cortex.
+- A retried `POST /leases` must not create a second lease. `LeaseRequest.request_id` carries a client-generated id,
+  and the broker answers a repeated `(tenant, request_id)` with the lease it already made. It remembers this in memory,
+  so not across a restart. A client that gives up and falls back to its local lease leaves any grant iris made to be
+  reclaimed for want of a first heartbeat (below).
 - A queued request stays queued only while its client is polling it (`GET /leases/{id}?wait_s=`). One with no poll for
   about 2 × `wait_s` is dropped, not granted.
 - A grant that receives no first heartbeat within 30 s is reclaimed.
