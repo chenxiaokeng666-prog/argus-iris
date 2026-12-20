@@ -162,6 +162,43 @@ def test_a_lease_that_ignores_the_request_ends_at_the_grace_and_the_waiter_waits
     assert rec.state == "granted"
 
 
+def test_past_the_grace_a_lease_is_not_ended_while_that_would_not_make_room():
+    w = world(yield_grace_s=120)
+    held = bake(w, vram=3000)
+    rec = waiter(w, vram=5000)
+    beat(w, held)
+    # Something iris cannot evict grows beside the holder, whose own 3000 MB NVML does tie to it.
+    own = res("rtx4060", "bake", 3000, source=ResidentSource.PROCESS).model_copy(update={"tenant": "argus-atlas"})
+    other = res("rtx4060", "game", 5000, source=ResidentSource.PROCESS)
+    w.nodes["rtx4060"] = node("rtx4060", 0, [own, other])
+    advance(w, 300, held, rec)
+    assert (held.state, held.yield_requested, rec.state) == ("granted", True, "queued")
+    assert held.expires_at == w.now + timedelta(seconds=600)
+    w.nodes["rtx4060"] = node("rtx4060", 6000)
+    w.book.tick()
+    assert held.state == "refused" and held.reason.startswith("preempted")
+
+
+def test_a_lease_kept_past_the_grace_still_expires_without_heartbeats():
+    w = world(yield_grace_s=120)
+    held = bake(w)
+    rec = waiter(w)
+    beat(w, held)
+    w.nodes["rtx4060"] = node("rtx4060", 0, [res("rtx4060", "game", 8000, source=ResidentSource.EXTERNAL)])
+    advance(w, 700, rec)
+    assert held.state == "expired"
+
+
+def test_leases_due_together_are_ended_together():
+    w = world(yield_grace_s=120)
+    first, second = bake(w, vram=2500), bake(w, vram=2500)
+    rec = waiter(w, vram=5000)
+    beat(w, first)
+    beat(w, second)
+    advance(w, 120, first, second, rec)
+    assert (first.state, second.state) == ("refused", "refused")
+
+
 def test_a_forgotten_preempted_lease_still_cannot_be_resumed():
     w = world()
     held = bake(w)
