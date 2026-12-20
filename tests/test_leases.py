@@ -203,6 +203,18 @@ def test_manifest_fills_what_the_request_leaves_unset(world):
     assert ask(book, kind="guard", target="ollama:singguard").node == "rtx4060"
 
 
+def test_a_registered_tenant_cannot_ask_above_its_manifest_class(world):
+    book, _, _ = world
+    book.register(MANIFEST)
+    # The kind's class is a ceiling: a caller may pass a lower class through, never a higher one.
+    assert ask(book, kind="chat", target="ollama:qwen3:8b", priority="realtime").priority == "interactive"
+    assert ask(book, kind="chat", target="ollama:qwen3:8b", priority="batch").priority == "batch"
+    train = ask(book, kind="train", priority="realtime", preemptible=False)
+    assert (train.priority, train.preemptible) == ("background", True)
+    # A kind the manifest does not declare gets the default ceiling, interactive.
+    assert ask(book, kind="other", vram_mb=100, priority="realtime").priority == "interactive"
+
+
 def test_register_says_whether_the_manifest_changed(world):
     book, _, _ = world
     assert book.register(MANIFEST) is True

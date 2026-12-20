@@ -350,7 +350,10 @@ broker they are refused with 403 (ADR-0013).
 How the client reacts to errors constrains the status codes: a 5xx, a transport error or a `404` on `POST /leases`
 makes it fall back to its local lease; any other 4xx raises in the caller. So "busy" is always `queued`, never a 4xx.
 `LeaseRequest.priority` and `.preemptible` are `None` unless the caller set them; iris fills them from the manifest's
-kind, else `interactive` and not preemptible.
+kind, else `interactive` and not preemptible. For a tenant with a manifest, the kind's class (`interactive` for a kind
+it does not declare) is a ceiling: a higher class asked for is clamped down to it, so only a kind that declares
+`realtime` gets it, and a preemptible kind stays preemptible whatever the caller sends. An open policy window still
+sets the class.
 
 ## Client: argus-cortex
 
