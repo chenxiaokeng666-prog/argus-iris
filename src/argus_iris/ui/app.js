@@ -84,7 +84,7 @@ const serviceList = () => services ?? [];
 const serviceById = (id) => serviceList().find((s) => s.id === id);
 function seedColours(state) {
   // Known services first, in their order, so a service keeps its colour whether or not it is loaded.
-  for (const s of serviceList()) if (s.node === state.name) slotFor(state.name, s.id);
+  for (const s of state.services) slotFor(state.name, s.id);
   for (const r of state.residents) slotFor(state.name, r.service);
 }
 

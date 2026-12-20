@@ -71,6 +71,44 @@ step "approve-policy-change" {
     }
 }
 
+step "deploy-broker" {
+    name = "Deploy broker"
+    properties = {
+        Octopus.Action.TargetRoles = "iris-broker"
+    }
+
+    action {
+        action_type = "Octopus.Script"
+        properties = {
+            Octopus.Action.Script.ScriptBody = <<-EOT
+                for v in IRIS_ENV IRIS_TAG IRIS_PORT HOST_IP IRIS_AGENT_TOKEN ARGUS_GPU_BROKER_TOKEN IRIS_OPERATOR_TOKEN \
+                         ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY IRIS_AGENT_READ_TOKEN IRIS_ALLOWED_HOSTS; do
+                  val=$(get_octopusvariable "$v"); [ -n "$val" ] && export "$v=$val"
+                done
+                src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
+                if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
+                export IRIS_IN_OCTOPUS=1 REPO_DIR
+                scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
+                bash "$scripts/deploy-broker.sh"
+                EOT
+            Octopus.Action.Script.ScriptSource = "Inline"
+            Octopus.Action.Script.Syntax = "Bash"
+        }
+        worker_pool_variable = ""
+
+        packages "iris-src" {
+            acquisition_location = "Server"
+            feed = "github-releases"
+            package_id = "smk762/argus-iris"
+            properties = {
+                Extract = "True"
+                Purpose = ""
+                SelectionMode = "immediate"
+            }
+        }
+    }
+}
+
 step "deploy-agents" {
     name = "Deploy agents"
     properties = {
@@ -93,44 +131,6 @@ step "deploy-agents" {
                 export IRIS_IN_OCTOPUS=1 REPO_DIR
                 scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
                 bash "$scripts/deploy-agent.sh"
-                EOT
-            Octopus.Action.Script.ScriptSource = "Inline"
-            Octopus.Action.Script.Syntax = "Bash"
-        }
-        worker_pool_variable = ""
-
-        packages "iris-src" {
-            acquisition_location = "Server"
-            feed = "github-releases"
-            package_id = "smk762/argus-iris"
-            properties = {
-                Extract = "True"
-                Purpose = ""
-                SelectionMode = "immediate"
-            }
-        }
-    }
-}
-
-step "deploy-broker" {
-    name = "Deploy broker"
-    properties = {
-        Octopus.Action.TargetRoles = "iris-broker"
-    }
-
-    action {
-        action_type = "Octopus.Script"
-        properties = {
-            Octopus.Action.Script.ScriptBody = <<-EOT
-                for v in IRIS_ENV IRIS_TAG IRIS_PORT HOST_IP IRIS_AGENT_TOKEN ARGUS_GPU_BROKER_TOKEN IRIS_OPERATOR_TOKEN \
-                         ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY IRIS_AGENT_READ_TOKEN IRIS_ALLOWED_HOSTS; do
-                  val=$(get_octopusvariable "$v"); [ -n "$val" ] && export "$v=$val"
-                done
-                src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
-                if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
-                export IRIS_IN_OCTOPUS=1 REPO_DIR
-                scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
-                bash "$scripts/deploy-broker.sh"
                 EOT
             Octopus.Action.Script.ScriptSource = "Inline"
             Octopus.Action.Script.Syntax = "Bash"
