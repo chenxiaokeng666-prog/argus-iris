@@ -79,6 +79,17 @@ class World:
         return self.book.request(LeaseRequest(**kw))
 
 
+@pytest.mark.parametrize("target", ["xtts", "xtts:v2"])
+def test_a_lease_uses_the_one_resident_of_its_service_whatever_model_it_names(target):
+    w = World()
+    resident = res("rtx4060", "xtts", 2400)
+    w.nodes["rtx4060"] = node("rtx4060", 4000, [resident])
+    rec = w.ask(target=target, vram_mb=1000)
+    assert rec.state == "granted" and w.book.in_use(resident)
+    w.book.release(rec.lease_id, LeaseRelease())
+    assert not w.book.in_use(resident) and w.book.last_used(resident) == w.now
+
+
 def test_fits_where_it_is_wanted():
     w = World()
     rec = w.ask(target="ollama:qwen3:8b", vram_mb=3000)
