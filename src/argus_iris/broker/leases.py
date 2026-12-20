@@ -67,6 +67,7 @@ from argus_cortex.gpu_wire import (
     LeaseStatus,
     PriorityClass,
     ReleaseOutcome,
+    TenantKind,
     TenantManifest,
     target_model,
     target_service,
@@ -94,6 +95,20 @@ _FREED_STATES = frozenset({"unloaded", "cpu"})
 def _rank(priority: str) -> int:
     """0 for realtime ... 3 for background."""
     return PRIORITY_CLASSES.index(priority)
+
+
+def _class_for(req: LeaseRequest, manifest: TenantManifest | None, kind: TenantKind | None) -> PriorityClass:
+    """The request's class, held to its manifest's: a registered tenant may pass a lower class, never a higher one.
+
+    The manifest's kind sets the ceiling, ``interactive`` for a kind it does not declare, so ``realtime`` is only for
+    a kind that declares it. A tenant with no manifest has no ceiling to hold it to and keeps the class it asked for.
+    """
+    default: PriorityClass = kind.priority if kind else "interactive"
+    if req.priority is None:
+        return default
+    if manifest is None:
+        return req.priority
+    return req.priority if _rank(req.priority) >= _rank(default) else default
 
 
 class LeaseRecord(BaseModel):
@@ -415,8 +430,10 @@ class LeaseBook:
             # The caller's figure wins; a caller that sends none gets its manifest's declared footprint.
             "vram_mb": req.vram_mb or (kind.vram_mb if kind else 0),
             "model_mb": req.model_mb if req.vram_mb else (kind.model_mb if kind else None),
-            "priority": req.priority or (kind.priority if kind else "interactive"),
-            "preemptible": req.preemptible if req.preemptible is not None else bool(kind and kind.preemptible),
+            "priority": _class_for(req, manifest, kind),
+            # A preemptible kind stays preemptible: a caller can opt in, never out.
+            "preemptible": bool(kind and kind.preemptible)
+            or (req.preemptible if req.preemptible is not None else False),
             "ttl_s": req.ttl_s,
             "created_at": now,
             "not_before": req.not_before,
