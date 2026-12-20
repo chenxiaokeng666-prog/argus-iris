@@ -1,4 +1,4 @@
-"""`.octopus/scripts` and `.octopus/runbooks` read plain environment variables, so they run without Octopus.
+"""`scripts/deploy` and `.octopus/runbooks` read plain environment variables, so they run without Octopus.
 
 PR #150: iris must never need Octopus Deploy. `get_octopusvariable` and `#{Octopus...}` stay in the step prelude
 under `.octopus/project/`. CI runs this file with the rest of pytest.
@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # `.octopus/project/` is Octopus's own OCL and is allowed to use these. These two directories are not.
-_SCAN = (ROOT / ".octopus" / "scripts", ROOT / ".octopus" / "runbooks")
+_SCAN = (ROOT / "scripts" / "deploy", ROOT / ".octopus" / "runbooks")
 
 # Octopus Deploy-only constructs, in one list. A shell comment is removed before matching, so a `#{` inside a
 # comment that explains the rule does not count; `#{...}` in code does. The word "octopus" in prose is not a CLI

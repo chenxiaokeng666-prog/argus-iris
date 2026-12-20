@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import stat
+import subprocess
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -110,3 +112,22 @@ def test_a_token_file_that_is_not_text_is_refused_not_a_crash(standalone):
     standalone.chmod(0o600)
     assert ensure_caller_token(config()) is None
     assert os.environ[NAME] == ""
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_fifo_where_the_token_file_goes_is_refused_without_blocking(tmp_path):
+    path = tmp_path / "caller-token"
+    os.mkfifo(path, 0o600)
+    # A subprocess: a blocking open would hang the test run, not fail it.
+    code = (
+        "import pathlib, sys\n"
+        "from argus_iris.broker.caller_token import TokenFileRefused, read_token\n"
+        "try:\n"
+        "    read_token(pathlib.Path(sys.argv[1]))\n"
+        "except TokenFileRefused as exc:\n"
+        "    print(exc)\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(path)], capture_output=True, text=True, timeout=30, check=True
+    )
+    assert "is not a regular file" in out.stdout

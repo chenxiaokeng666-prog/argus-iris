@@ -23,10 +23,10 @@ from argus_cortex.service import ServiceHealth
 from argus_cortex.wire import render_schema
 from pydantic import BaseModel, ConfigDict, Field
 
-from argus_iris.broker.leases import LeaseRecord
+from argus_iris.broker import leases
 from argus_iris.models import NodeState, Resident
 
-READ_SURFACE_VERSION = "1.0"
+READ_SURFACE_VERSION = "1.1"
 READ_SCHEMA_TITLE = "Argus iris read surface"
 READ_SCHEMA_FILE = "read-surface-schema.json"
 
@@ -59,11 +59,24 @@ class ServiceEntry(BaseModel):
 
     id: str = Field(description="What POST /services/{id}/warm takes.")
     node: str
-    adapter: str = Field(description="comfyui, ollama, argus-http or external; a later minor may add one.")
+    adapter: str = Field(
+        description="comfyui, ollama, llama-cpp, vllm, sglang, argus-http or external; a later minor may add one."
+    )
     base_url: str
     container: str | None = None
     origin: Literal["config", "tenant", "operator"] = Field(
         description="The config file, a registered tenant's manifest, or an operator through the dashboard."
+    )
+
+
+class LeaseRecord(leases.LeaseRecord):
+    """A lease as ``GET /leases``, ``GET /queue`` and ``GET /events`` send it: the lease book's record and its place
+    in the queue."""
+
+    position: int | None = Field(
+        default=None,
+        description="A queued lease's place in the whole queue, 0 served next; null otherwise. The queue is served by "
+        "aged class, then fewest grants, then arrival, so it is not arrival order. Added in 1.1.",
     )
 
 
@@ -80,7 +93,8 @@ class ReadEvents(BaseModel):
 
     On connect the stream sends a ``node`` for every node and a ``lease`` for every active lease, then one ``ready``:
     a node or lease the client held that was not sent before it is gone. After that, one event per change. A
-    ``lease`` whose ``state`` is refused, expired or released is that lease's last. Nothing says a node was removed
+    ``lease`` whose ``state`` is refused, expired or released is that lease's last. A queued lease is sent again when
+    its ``position`` changes. Nothing says a node was removed
     while connected: read ``GET /nodes`` for that. A comment line every 15 s keeps the connection open.
     """
 
@@ -90,8 +104,9 @@ class ReadEvents(BaseModel):
 
 
 class ReadSurface(BaseModel):
-    """The surface itself, not a payload: each field but ``read_surface_version`` and ``events`` is a ``GET`` route of that
-    name, and its type what the route returns. ``/nodes/{name}`` returns one ``NodeState``."""
+    """The surface itself, not a payload: each field but ``read_surface_version`` is a ``GET`` route of that name, and its
+    type what the route returns. ``events`` is ``GET /events``, a Server-Sent Events stream, so its type maps each event
+    name to that event's JSON data. ``/nodes/{name}`` returns one ``NodeState``."""
 
     read_surface_version: str = READ_SURFACE_VERSION
     health: BrokerHealth

@@ -1,0 +1,311 @@
+"""The dashboard's rendering, run for real: index.html and app.js under node on the small DOM in tests/dom.mjs (#202).
+
+The broker is a table of route bodies and the events the test emits. No npm package and no browser, so it runs wherever
+node is (CI's runners have it) and skips where it is not. It sees the DOM app.js builds, not layout or CSS: for those,
+tests/bombadil/ and a browser.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from html.parser import HTMLParser
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js")
+
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+CONFIG = {"nodes": {"gpu0": {}}, "services": [], "admission": "enforce"}
+HEALTH = {"version": "1.0.0", "caller_token": True, "operator_token": True}
+
+
+class _Tree(HTMLParser):
+    """index.html as ``[tag, attributes, children]``; it closes every element it opens but the void ones."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open: list[list] = [["#root", [], []]]
+
+    def handle_starttag(self, tag, attrs):
+        node = [tag, attrs, []]
+        self.open[-1][2].append(node)
+        if tag not in VOID:
+            self.open.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.open[-1][2].append([tag, attrs, []])
+
+    def handle_endtag(self, tag):
+        if tag not in VOID:
+            assert self.open.pop()[0] == tag
+
+    def handle_data(self, data):
+        self.open[-1][2].append(data)
+
+
+def dashboard(tmp_path: Path, script: str, **routes: object) -> object:
+    """Boot the dashboard against *routes* and return what *script* (the body of an async function) returns."""
+    ui = resources.files("argus_iris") / "ui"
+    for name in ("app.js", "token.js"):
+        (tmp_path / name).write_text((ui / name).read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "package.json").write_text('{"type": "module"}', encoding="utf-8")
+    tree = _Tree()
+    tree.feed((ui / "index.html").read_text(encoding="utf-8"))
+    spec = {
+        "page": next(n for n in tree.open[0][2] if isinstance(n, list)),
+        "app": (tmp_path / "app.js").as_uri(),
+        "routes": {
+            "health": HEALTH,
+            "config": CONFIG,
+            "nodes": [],
+            "services": [],
+            "registry": {"tenants": [], "nodes": []},
+        }
+        | routes,
+        "session": {"iris-broker-token": "c", "iris-operator-token": "o"},
+        "script": script,
+    }
+    done = subprocess.run(
+        ["node", str(Path(__file__).with_name("dom.mjs"))],
+        input=json.dumps(spec),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _node(**extra: object) -> dict:
+    state = {"name": "gpu0", "agent_url": "http://gpu0:9110", "reachable": True, "residents": [], "services": []}
+    return state | extra
+
+
+def _service(sid: str, **extra: object) -> dict:
+    row = {"id": sid, "node": "gpu0", "adapter": "ollama", "base_url": f"http://gpu0/{sid}", "origin": "config"}
+    return row | extra
+
+
+def test_the_registry_renders_services_tenants_and_nodes(tmp_path: Path) -> None:
+    registry = {
+        "tenants": [
+            {
+                "tenant": "argus-echo",
+                "repo": "smk762/argus-echo",
+                "kinds": ["tts"],
+                "placements": [
+                    {"resident": "xtts", "service": "xtts", "node": "gpu0"},
+                    {"resident": "piper", "reason": "no container"},
+                    {
+                        "resident": "r",
+                        "service": "r",
+                        "node": "gpu0",
+                        "approval": "0123456789abcdef",
+                        "approved": False,
+                        "target": {
+                            "adapter": "argus-http",
+                            "base_url": "http://gpu0:8000",
+                            "lease_targets": ["argus-http", "comfyui", "r"],
+                        },
+                    },
+                ],
+            }
+        ],
+        "nodes": [
+            {"name": "gpu0", "agent_url": "http://gpu0:9110", "origin": "config"},
+            {"name": "spare", "agent_url": "http://spare:9110", "origin": "agent", "approved": False},
+        ],
+    }
+    services = [
+        _service("ollama", container="ollama", managed=True),
+        _service("xtts", origin="tenant", tenant="argus-echo", lapsed=True),
+    ]
+    out = dashboard(
+        tmp_path,
+        """
+        const table = (name) => rows(`table.${name} tbody`);
+        const out = { services: table("services-all"), tenants: table("tenants"), nodes: table("node-list") };
+        out.count = document.getElementById("count-services").textContent;
+        document.querySelector("table.tenants tbody .btn.ghost").click();
+        await settle();
+        document.getElementById("confirm-dialog").close("confirm");
+        await settle();
+        out.sent = requests.filter(([method]) => method !== "GET");
+        return out;
+        """,
+        services=services,
+        registry=registry,
+    )
+    assert out["count"] == "2"
+    ollama, xtts = out["services"]
+    assert ollama[0] == "ollama" and ollama[2] == "config" and "container ollama" in ollama[3]
+    assert ollama[4] == "not polled yet" and "agent can start it" in ollama[5] and ollama[6].startswith("Warm")
+    assert xtts[2] == "registeredargus-echolapsed: kept while its container exists" and xtts[6] == ""
+    (tenant,) = out["tenants"]
+    assert tenant[1].startswith("xtts → gpu0/xttspiper → no container")
+    # Beside Approve: the leases it would take, not only where it is (#238).
+    assert "takes leases for argus-http, comfyui, r" in tenant[1] and tenant[4].startswith("Approve")
+    config, announced = out["nodes"]
+    assert config[1] == "config" and config[4] == ""
+    assert "not approved" in announced[2]
+    assert announced[4] == "Approvelet its services have their tenants' admin tokensForget"
+    assert out["sent"] == [["DELETE", "tenants/argus-echo?purge=true"]]
+
+
+def test_queued_leases_are_listed_in_the_brokers_order_after_the_granted_ones(tmp_path: Path) -> None:
+    """#147: the order and the place are the broker's ``position``; arrival only orders the granted ones."""
+
+    def lease(lease_id: str, at: int, **extra: object) -> dict:
+        row = {"lease_id": lease_id, "tenant": lease_id, "node": "gpu0", "kind": "k", "target": "ollama:m"}
+        return row | {"priority": "batch", "state": "queued", "created_at": f"2026-01-01T00:00:0{at}Z"} | extra
+
+    events = [
+        lease("batch", 1, position=1),
+        lease("interactive", 3, position=0),
+        lease("running", 2, state="granted", position=None),
+    ]
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node())});
+        for (const l of {json.dumps(events)}) await emit("lease", l);
+        const seen = () => rows("#node-gpu0 table.leases tbody").map((r) => [r[0].split(" ")[0], r[6]]);
+        const before = seen();
+        await emit("lease", {json.dumps(lease("batch", 1, position=0))});
+        await emit("lease", {json.dumps(lease("interactive", 3, position=1))});
+        return [before, seen()];
+        """,
+    )
+    assert out == [
+        [["running", "granted"], ["interactive", "queued#1 in queue"], ["batch", "queued#2 in queue"]],
+        [["running", "granted"], ["batch", "queued#1 in queue"], ["interactive", "queued#2 in queue"]],
+    ]
+
+
+def test_what_a_tooltip_says_is_also_a_line_for_touch_screens(tmp_path: Path) -> None:
+    """#148: app.css shows ``.touch-hint`` only where there is no cursor to hover with."""
+    resident = {"id": "gpu0/comfyui", "service": "comfyui", "source": "comfyui", "vram_mb": 100, "busy": True}
+    node = _node(
+        residents=[resident | {"policy": {"next": "evict", "enforce": True, "note": "restart once idle 60s"}}],
+        services=[{"id": "comfyui", "adapter": "comfyui", "up": True, "queue_running": 1, "queue_pending": 2}],
+    )
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(node)});
+        return [...document.querySelectorAll("#node-gpu0 .touch-hint")].map((e) => e.textContent);
+        """,
+        services=[_service("comfyui", adapter="comfyui", container="comfyui", warm_path="/system_stats")],
+    )
+    assert out == [
+        "restart once idle 60s",
+        "busy: iris never interrupts work",
+        "running / pending",
+        "starts comfyui if it is down, then calls /system_stats",
+    ]
+    css = (resources.files("argus_iris") / "ui" / "app.css").read_text(encoding="utf-8")
+    assert "@media (hover: none), (pointer: coarse) {\n  .svc-err.touch-hint { display: block;" in css
+
+
+def test_the_other_tooltips_are_also_lines_for_touch_screens(tmp_path: Path) -> None:
+    """#217: the header chips, a granted lease, a resident's tenant note and a crowded-out service."""
+    resident = {"id": "gpu0/xtts", "service": "xtts", "source": "argus-http", "vram_mb": 100, "tenant": "argus-echo"}
+    service = {"id": "comfyui", "adapter": "comfyui", "up": True, "crowded_out": True, "need_mb": 2048, "room_mb": 1024}
+    lease = {"lease_id": "l", "tenant": "t", "node": "gpu0", "kind": "k", "target": "in-process", "priority": "batch"}
+    granted = {"state": "granted", "created_at": "2026-01-01T00:00:00Z", "reason": "fits", "caller": "render"}
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node(residents=[resident], services=[service]))});
+        await emit("lease", {json.dumps(lease | granted | {"admissible_mb": 2048})});
+        const hints = [...document.querySelectorAll("#node-gpu0 .touch-hint")].map((e) => e.textContent);
+        const note = (id) => document.getElementById(id);
+        return [hints, note("mode-note").textContent, note("report-note").textContent, note("report-note").hidden];
+        """,
+        health=HEALTH | {"report_only": True, "mode": "admission"},
+    )
+    hints, mode, report, report_hidden = out
+    assert "tenant argus-echo: its own leases count this memory as theirs" in hints
+    assert any("iris cannot evict" in h for h in hints)
+    assert "fits · 2.0 GB admissible at grant" in hints, "the caller is already printed under the tenant"
+    assert mode == "admission enforced: leases queue, spill and evict"
+    assert report.startswith("report-only: IRIS_REPORT_ONLY is set") and not report_hidden
+
+
+def test_what_is_loaded_reads_busy_or_idle_and_an_unreachable_agent_is_not_an_empty_gpu(tmp_path: Path) -> None:
+    """``model_state`` is gpu, cpu or unloaded (argus-cortex ResidentState): only the last two are worth naming."""
+    rows = [
+        {
+            "id": f"gpu0/{n}",
+            "service": n,
+            "source": "argus-http",
+            "vram_mb": mb,
+            "busy": busy,
+            "detail": {"model_state": st},
+        }
+        for n, mb, busy, st in (("a", 4, True, "gpu"), ("b", 3, False, "gpu"), ("c", 2, False, "cpu"))
+    ]
+    gone = _node(name="gpu1", reachable=False)
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node(residents=rows))});
+        await emit("node", {json.dumps(gone)});
+        const col = (n) => rows(`#node-${{n}} table.residents tbody`).map((r) => r.at(-2));
+        return [col("gpu0"), rows("#node-gpu1 table.residents tbody")[0][0]];
+        """,
+    )
+    assert out == [["busy", "idle", "on CPU"], "Not known while the agent is unreachable."]
+
+
+def test_what_was_added_on_the_manage_tab_is_not_labelled_config(tmp_path: Path) -> None:
+    node = {"name": "gpu0", "agent_url": "http://gpu0:9110", "origin": "operator", "containers": 1}
+    out = dashboard(
+        tmp_path,
+        """
+        return [rows("table.services-all tbody")[0][2], rows("table.node-list tbody")[0][1]];
+        """,
+        services=[_service("grafana", origin="operator")],
+        registry={"tenants": [], "nodes": [node]},
+    )
+    assert out == ["added here", "added here"]
+
+
+def test_a_refused_announcement_is_shown_on_its_node_and_marks_the_tab(tmp_path: Path) -> None:
+    """#221: ``refused`` on a ``/registry`` node."""
+    refused = {"agent_url": "http://other:9110", "at": "2026-01-01T00:00:00Z", "count": 3}
+    node = {"name": "spare", "agent_url": "http://spare:9110", "origin": "agent", "approved": True, "containers": 1}
+    script = """
+        const count = document.getElementById("count-services");
+        return [rows("table.node-list tbody")[0][2], count.hasAttribute("data-alert")];
+        """
+    agent, alert = dashboard(tmp_path, script, registry={"tenants": [], "nodes": [node | {"refused": refused}]})
+    assert "refused an announcement from http://other:9110 " in agent and "(3 refused in all)" in agent
+    assert alert
+    agent, alert = dashboard(tmp_path, script, registry={"tenants": [], "nodes": [node | {"refused": None}]})
+    assert agent == "http://spare:9110" and not alert
+
+
+def test_a_card_leaves_out_empty_values_and_says_a_buttons_hint_once_per_table(tmp_path: Path) -> None:
+    """#222: a repeated hint keeps its words for a screen reader (``said`` is only out of sight)."""
+    residents = [
+        {"id": f"gpu0/{n}", "service": n, "source": "comfyui", "vram_mb": mb, "busy": False}
+        for n, mb in (("a", 2), ("b", 1))
+    ]
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node(residents=residents))});
+        const table = document.querySelector("#node-gpu0 table.residents");
+        const empty = [...table.querySelectorAll("td[data-empty]")].map((td) => td.dataset.label);
+        const hints = [...table.querySelectorAll(".touch-hint")].map((e) => e.className);
+        return [empty, hints];
+        """,
+    )
+    assert out == [["Model", "Idle"] * 2, ["svc-err touch-hint", "svc-err touch-hint said"]]
+    css = (resources.files("argus_iris") / "ui" / "app.css").read_text(encoding="utf-8")
+    assert ".svc-err.touch-hint.said { position: absolute;" in css and "td[data-empty] { display: none; }" in css

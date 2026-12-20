@@ -3,8 +3,8 @@
 # broker target. The answer is printed whatever it is; a 4xx/5xx fails the run.
 #   RUNBOOK=evict RESIDENT_ID=rtx3090/lens EVICT_MODE=auto .octopus/runbooks/broker-call.sh
 #   RUNBOOK=warm SERVICE_ID=lens .octopus/runbooks/broker-call.sh
-# shellcheck source=../scripts/lib.sh source-path=SCRIPTDIR
-source "$(dirname "$0")/../scripts/lib.sh"
+# shellcheck source=../../scripts/deploy/lib.sh source-path=SCRIPTDIR
+source "$(dirname "$0")/../../scripts/deploy/lib.sh"
 
 url="http://$(local_ip):$(var IRIS_PORT 8120)"
 token=$(var ARGUS_GPU_BROKER_TOKEN)

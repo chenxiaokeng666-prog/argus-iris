@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy iris-agent on this host and wait until it serves this release (#65). Octopus runs it on every `iris-agent`
 # target, one at a time.
-#   IRIS_TAG=0.2.3 IRIS_AGENT_NODE=rtx3090 .octopus/scripts/deploy-agent.sh
+#   IRIS_TAG=0.2.3 IRIS_AGENT_NODE=rtx3090 scripts/deploy/deploy-agent.sh
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 source "$(dirname "$0")/lib.sh"
 
@@ -9,6 +9,7 @@ repo=$(repo_dir)
 IRIS_TAG=$(var IRIS_TAG); export IRIS_TAG
 IRIS_AGENT_NODE=$(var IRIS_AGENT_NODE); export IRIS_AGENT_NODE
 HOST_IP=$(var HOST_IP 127.0.0.1); export HOST_IP
+IRIS_ALLOWED_HOSTS=$(var IRIS_ALLOWED_HOSTS ""); export IRIS_ALLOWED_HOSTS
 IRIS_AGENT_TOKEN=$(var IRIS_AGENT_TOKEN ""); export IRIS_AGENT_TOKEN
 IRIS_AGENT_CONTAINERS=$(var IRIS_AGENT_CONTAINERS ""); export IRIS_AGENT_CONTAINERS
 IRIS_AGENT_MANAGE_LABEL=$(var IRIS_AGENT_MANAGE_LABEL ""); export IRIS_AGENT_MANAGE_LABEL

@@ -6,6 +6,11 @@ services:
     container_name: argus-iris
     command: ["argus-iris", "serve"]
     restart: unless-stopped
+    # The broker writes its state volume and nothing else, and needs no capability.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # How the suite finds this service: iris's own directory lists containers by these labels (argus-cortex#212).
     labels:
       argus.peer: iris
@@ -30,6 +35,8 @@ services:
     group_add:
       - "8120"                    # broker.env's group, argus (the image's own user is already in it)
     environment:
+      # DNS names iris also answers to, besides IP addresses, localhost and private names (SECURITY.md).
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
       IRIS_POLICY: /etc/argus-iris/policy.yaml
       IRIS_STATE_DIR: /var/lib/argus-iris

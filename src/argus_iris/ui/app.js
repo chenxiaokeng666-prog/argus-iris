@@ -3,7 +3,7 @@
 // re-read when a node changes (debounced) and every 20 s. The broker decides; this page only shows, and asks for a
 // warm, an evict or a forget.
 
-import { askToken, authedFetch, hasToken, onTokenChange, setBrokerToken, setProxied } from "./token.js";
+import { askToken, authedFetch, brokerAcceptsWrites, getToken, hasToken, onTokenChange, setBrokerToken, setProxied } from "./token.js";
 
 const api = (path) => new URL(`../${path}`, location.href);
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -14,9 +14,8 @@ const nodes = new Map(); // name -> NodeState (latest)
 const leases = new Map(); // lease_id -> LeaseRecord, queued or granted only
 const order = []; // node names in config order
 const colours = new Map(); // node -> Map(service -> slot), grows only: colour follows the service, never its rank
-let config = null;
 let services = null; // GET /services: every service, configured and registered (null until first read)
-let registry = null; // GET /registry: tenants (with placements) and nodes (with origin)
+let registry = null; // GET /registry: tenants (with placements) and nodes (with origin). `locked` without a token.
 let directory = null; // GET /directory: every argus.peer-labelled container and configured peer, with health
 
 // ---------- formatting ----------
@@ -44,17 +43,32 @@ function el(tag, props = {}, ...kids) {
   n.append(...kids.filter((k) => k != null && k !== false));
   return n;
 }
+// A line only a touch screen shows, for an explanation a title tooltip gives a cursor (app.css .touch-hint).
+const touchHint = (text) => el("span", { class: "svc-err touch-hint", text });
+// The same, for a button's or a column's words, which repeat down a table: fill() prints each once per table.
+const onceHint = (text) => el("span", { class: "svc-err touch-hint", "data-once": "", text });
 const noRows = (cols, text) => [el("tr", {}, el("td", { colSpan: cols, class: "none", text }))];
 
 // Narrow tables stack into cards; each cell carries its column's name for the label the CSS prints.
 function labelCells(table) {
   const heads = [...table.tHead.rows[0].cells].map((th) => th.textContent.trim());
   for (const row of table.tBodies[0].rows) {
-    [...row.cells].forEach((td, i) => { if (td.colSpan === 1 && heads[i]) td.dataset.label = heads[i]; });
+    // A button names itself: a card prints no "Actions:" before it, or before an empty cell whose button is hidden.
+    [...row.cells].forEach((td, i) => {
+      if (td.colSpan !== 1 || !heads[i] || heads[i] === "Actions") return;
+      td.dataset.label = heads[i];
+      if (td.textContent === "–") td.dataset.empty = ""; // a card leaves it out
+    });
   }
 }
 function fill(tbody, rows) {
   tbody.replaceChildren(...rows);
+  // A repeat stays in the page for a screen reader, out of sight (app.css .said).
+  const said = new Set();
+  for (const hint of tbody.querySelectorAll(".touch-hint[data-once]")) {
+    if (said.has(hint.textContent)) hint.classList.add("said");
+    said.add(hint.textContent);
+  }
   labelCells(tbody.closest("table"));
 }
 
@@ -66,11 +80,11 @@ function slotFor(node, service) {
   return m.get(service);
 }
 const colourVar = (slot) => `var(--dh-cat-${slot || SLOTS})`; // slot 0 ("other") alone gets the last colour
-const serviceList = () => services ?? config?.services ?? [];
+const serviceList = () => services ?? [];
 const serviceById = (id) => serviceList().find((s) => s.id === id);
 function seedColours(state) {
   // Known services first, in their order, so a service keeps its colour whether or not it is loaded.
-  for (const s of serviceList()) if (s.node === state.name) slotFor(state.name, s.id);
+  for (const s of state.services) slotFor(state.name, s.id);
   for (const r of state.residents) slotFor(state.name, r.service);
 }
 
@@ -165,22 +179,26 @@ function renderResidents(node, state) {
     const slot = slotFor(state.name, r.service);
     const idle = r.idle_s == null ? null : r.idle_s + age;
     const modelState = r.detail?.model_state;
+    // "gpu" is loaded, the ordinary case: it reads busy or idle like any other resident.
     let st = r.busy ? "busy" : "idle";
-    if (modelState && modelState !== "loaded") st = modelState;
+    if (modelState === "cpu") st = "on CPU";
+    else if (modelState === "unloaded") st = "unloaded";
     const left = r.expires_at ? -since(r.expires_at) : null;
     const exp = left == null ? "" : left > 365 * 86400 ? " · pinned" : ` · expires ${dur(left)}`;
     const pol = policyText(r.policy);
+    const tenantNote = r.tenant ? `tenant ${r.tenant}: its own leases count this memory as theirs` : null;
     return el("tr", {},
       el("td", {}, el("span", { class: "sw", style: { "--c": colourVar(slot) }, "aria-hidden": "true" }), r.service),
       el("td", { text: r.model ?? "–" }),
-      el("td", { class: "meta", title: r.tenant ? `tenant ${r.tenant}: its own leases count this memory as theirs` : null },
-        r.tenant && r.tenant !== r.service ? `${r.source} · ${r.tenant}` : r.source),
+      el("td", { class: "meta", title: tenantNote },
+        r.tenant && r.tenant !== r.service ? `${r.source} · ${r.tenant}` : r.source, tenantNote ? touchHint(tenantNote) : null),
       el("td", { class: "num", text: gb(r.vram_mb) }),
       el("td", { class: "num", "data-idle": idle ?? "", "data-at": Date.now(), text: dur(idle) }),
       el("td", { class: `state ${r.busy ? "busy" : ""}`, title: r.policy?.note ?? null }, st + exp,
-        pol ? el("span", { class: `svc-err ${r.policy.enforce ? "" : "would"}`, text: pol }) : null),
+        pol ? el("span", { class: `svc-err ${r.policy.enforce ? "" : "would"}`, text: pol }) : null,
+        r.policy?.note && !pol?.includes(r.policy.note) ? touchHint(r.policy.note) : null),
       evictCell(r));
-  }) : noRows(7, "Nothing loaded on this GPU right now."));
+  }) : noRows(7, state.reachable ? "Nothing loaded on this GPU right now." : "Not known while the agent is unreachable."));
 }
 
 // What the residency policy says: pinned, when idle-kill is due, what iris does next ("would" while not enforced).
@@ -194,19 +212,20 @@ function policyText(p) {
 }
 
 // Residents iris can evict: those read through an adapter, while they hold VRAM. Observed processes have none, and
-// an external service only when it is configured to be stopped (evict_by: stop).
+// an external service, vLLM, SGLang or a llama-server that is not a router only when it is configured to be stopped (evict_by: stop).
 function evictCell(r) {
   const cell = el("td", { class: "actions" });
   const freed = ["unloaded", "cpu"].includes(r.detail?.model_state);
-  const stop = r.source === "external" && serviceById(r.service)?.evict_by === "stop";
-  if (r.source === "process" || (r.source === "external" && !stop) || freed) return cell;
+  const fixed = ["external", "vllm", "sglang"].includes(r.source) || (r.source === "llama-cpp" && r.detail?.server_mode !== "router");
+  const stop = fixed && serviceById(r.service)?.evict_by === "stop";
+  if (r.source === "process" || (fixed && !stop) || freed) return cell;
   const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "evict", text: stop ? "Stop" : "Evict", disabled: r.busy,
     title: r.busy ? "busy: iris never interrupts work"
       : stop ? "stop its container: its clients fall back elsewhere; Warm starts it again"
       : "free its VRAM (to CPU where the service can, else unload)" });
   btn.addEventListener("click", () => runAction(`residents/${r.id.split("/").map(encodeURIComponent).join("/")}/evict`, r.id,
     btn, cell, { busyLabel: stop ? "Stopping…" : "Evicting…", summary: evictSummary }));
-  cell.append(btn);
+  cell.append(btn, onceHint(btn.title));
   const prev = lastResult.get(r.id);
   if (prev) cell.append(prev.cloneNode(true));
   return cell;
@@ -221,13 +240,15 @@ function warmCell(id) {
   const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "warm", text: "Warm", title: warmHint(c) });
   btn.addEventListener("click", () => runAction(`services/${encodeURIComponent(id)}/warm`, `warm:${id}`, btn, cell,
     { busyLabel: "Warming…", summary: warmSummary }));
-  cell.append(btn);
+  cell.append(btn, onceHint(btn.title));
   const prev = lastResult.get(`warm:${id}`);
   if (prev) cell.append(prev.cloneNode(true));
   return cell;
 }
 const warmHint = (c) => [c.container && `starts ${c.container} if it is down${c.managed === false ? " (if its agent allows it)" : ""}`,
   c.warm_path && `then calls ${c.warm_path}`].filter(Boolean).join(", ");
+
+const CROWDED = "the rest is held by what iris cannot evict: pinned models, processes it does not manage, leftovers of unloaded ones";
 
 function renderServices(node, state) {
   const tbody = $("table.services tbody", node);
@@ -236,11 +257,13 @@ function renderServices(node, state) {
     const q = s.queue_running == null && s.queue_pending == null ? "–" : `${s.queue_running ?? 0} / ${s.queue_pending ?? 0}`;
     const status = el("td", {}, el("span", { class: s.up ? "status-up" : "status-down", text: s.up ? "up" : "down" }),
       s.error ? el("span", { class: "svc-err", text: s.error }) : null,
-      s.crowded_out ? el("span", { class: "svc-err alert", title: "pins, unmanaged processes and unloaded residues: nothing iris can evict", text: `needs ${gb(s.need_mb)}, only ${gb(s.room_mb)} can ever be free` }) : null);
+      s.crowded_out ? el("span", { class: "svc-err alert", title: CROWDED, text: `needs ${gb(s.need_mb)}, only ${gb(s.room_mb)} can ever be free` }) : null,
+      s.crowded_out ? onceHint(CROWDED) : null);
     return el("tr", {},
       el("td", {}, s.id, c?.origin === "tenant" ? el("span", { class: "sub", text: `registered by ${c.tenant}` }) : null),
       el("td", { class: "meta", text: s.adapter }), status,
-      el("td", { class: "num", title: "running / pending", text: q }), warmCell(s.id));
+      el("td", { class: "num", title: "running / pending", text: q }, q === "–" ? null : onceHint("running / pending")),
+      warmCell(s.id));
   }) : noRows(5, "No services on this node. List ComfyUI, Ollama or others under services in iris.yaml."));
 }
 
@@ -336,8 +359,10 @@ function progressCell(l) {
 function renderLeases(name) {
   const node = document.getElementById(`node-${name}`);
   if (!node) return;
-  const rows = [...leases.values()].filter((l) => l.node === name)
-    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+  // Granted first, by arrival; then the queued ones in the order the broker says it will serve them (`position`).
+  const rows = [...leases.values()].filter((l) => l.node === name).sort((a, b) =>
+    (a.state === "queued") - (b.state === "queued") || (a.position ?? Infinity) - (b.position ?? Infinity)
+      || Date.parse(a.created_at) - Date.parse(b.created_at));
   fill($("table.leases tbody", node), rows.length ? rows.map((l) => {
     const from = l.granted_at ?? l.created_at;
     // fits=false: admission would have refused it. Observe-only grants it anyway; the row says so.
@@ -349,8 +374,10 @@ function renderLeases(name) {
       ? [`no GPU activity for ${dur(since(l.active_at ?? l.granted_at))}`, l.yield_requested && "asked to yield"]
         .filter(Boolean).join(" · ")
       : null;
-    const why = [l.reason, l.caller && `caller ${l.caller}`, l.admissible_mb != null && `${gb(l.admissible_mb)} admissible at grant`]
-      .filter(Boolean).join(" · ");
+    const room = l.admissible_mb != null && `${gb(l.admissible_mb)} admissible at grant`;
+    const why = [l.reason, l.caller && `caller ${l.caller}`, room].filter(Boolean).join(" · ");
+    // What the row does not already print: the caller is under the tenant, and a queued lease prints its reason.
+    const unsaid = [l.state !== "queued" && l.reason, room].filter(Boolean).join(" · ");
     // Size: weights the service keeps after the lease vs the working set held only while it runs, and what the
     // caller says it really peaked at (heartbeats), so a manifest that over- or under-asks shows.
     const split = l.model_mb ? `${gb(l.model_mb)} model · ${gb(l.vram_mb - l.model_mb)} work` : null;
@@ -368,8 +395,10 @@ function renderLeases(name) {
       progressCell(l),
       el("td", { class: `state ${over || stalled ? "busy" : ""}`, title: why || null }, st,
         stall ? el("span", { class: "svc-err", text: stall }) : null,
+        l.state === "queued" && l.position != null ? el("span", { class: "svc-err", text: `#${l.position + 1} in queue` }) : null,
         // A queued lease says what it waits for (evicting X, waiting for N MB): the point of looking at the queue.
-        l.state === "queued" && l.reason ? el("span", { class: "svc-err", text: l.reason }) : null));
+        l.state === "queued" && l.reason ? el("span", { class: "svc-err", text: l.reason }) : null,
+        unsaid ? touchHint(unsaid) : null));
   }) : noRows(7, "No leases. A job that asks iris for GPU memory before it starts shows up here."));
   renderSummary();
 }
@@ -441,19 +470,26 @@ function renderAgents() {
 const nodeOrigin = (name) => registry?.nodes?.find((n) => n.name === name)?.origin;
 const serviceState = (s) => nodes.get(s.node)?.services.find((x) => x.id === s.id);
 
+const NO_CONTAINERS = "the agent has not listed its containers (unreachable, or older than this broker)";
+const APPROVE_HINT = "let its services have their tenants' admin tokens";
+const FORGET_TENANT_HINT = "drop its registration and services now; a running client registers again on its next renewal";
+
 function renderRegistry() {
   if (!services || !registry) return;
   const cnt = $("#count-services");
   cnt.textContent = String(services.length);
-  cnt.toggleAttribute("data-alert", registry.tenants.some((t) => t.placements.some((p) => p.reason)));
+  cnt.toggleAttribute("data-alert", services.some((s) => s.approved === false) || registry.tenants.some((t) => t.placements.some((p) => p.reason))
+    || registry.nodes.some((n) => n.refused));
 
   fill($("table.services-all tbody"), services.length ? services.map((s) => {
     const st = serviceState(s);
     const origin = s.origin === "tenant"
       ? el("td", {}, el("span", { class: "chip tenant", text: "registered" }),
         el("span", { class: "sub", text: s.tenant }), s.lapsed ? el("span", { class: "svc-err alert", text: "lapsed: kept while its container exists" }) : null)
-      : el("td", {}, el("span", { class: "chip", text: "config" }));
-    const status = st
+      : el("td", {}, el("span", { class: "chip", text: s.origin === "operator" ? "added here" : "config" }));
+    const status = s.approved === false
+      ? el("td", {}, el("span", { class: "svc-err alert", text: "awaiting an operator's approval" }))
+      : st
       ? el("td", {}, el("span", { class: st.up ? "status-up" : "status-down", text: st.up ? "up" : "down" }),
         st.crowded_out ? el("span", { class: "svc-err alert", text: `crowded out: needs ${gb(st.need_mb)}` }) : null)
       : el("td", { class: "meta", text: "not polled yet" });
@@ -469,38 +505,53 @@ function renderRegistry() {
       status,
       el("td", { class: "meta" }, s.adapter, ...control.map((t) => el("span", { class: "sub", text: t }))),
       warmCell(s.id));
-  }) : noRows(7, "no services yet"));
+  }) : noRows(7, "No services yet. List one in iris.yaml, or add one on the Manage tab."));
 
   fill($("table.tenants tbody"), registry.tenants.length ? registry.tenants.map((t) => {
     const cell = el("td", { class: "actions" });
-    const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget",
-      title: "drop its registration and services now; a running client registers again on its next renewal" });
+    const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget", title: FORGET_TENANT_HINT });
     btn.addEventListener("click", () => forget(`tenants/${encodeURIComponent(t.tenant)}?purge=true`, `tenant:${t.tenant}`, btn, cell,
       `Forget ${t.tenant}?`, `Its registration and the ${t.placements.filter((p) => p.service).length} service(s) it brought go now. If it is still running it registers again within five minutes.`));
-    cell.append(btn);
+    cell.append(btn, onceHint(btn.title));
+    const pending = t.placements.filter((p) => p.approved === false);
+    if (pending.length) {
+      // The ids on these rows: the broker refuses if a service has changed since (ADR-0025).
+      const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
+        title: "let iris send requests to the services listed, at these addresses and paths, and give them the leases named" });
+      ok.addEventListener("click", () => approveTenant(t.tenant, pending, ok, cell));
+      const hint = onceHint(ok.title);
+      hint.dataset.needs = "operator"; // hidden with its button (app.css)
+      cell.prepend(ok, hint);
+    }
+    const prevApproval = lastResult.get(`approve:${t.tenant}`);
+    if (prevApproval) cell.append(prevApproval.cloneNode(true));
     return el("tr", {},
       el("td", {}, t.tenant, t.repo ? el("span", { class: "sub", text: t.repo }) : null),
       el("td", {}, t.placements.length
         ? el("ul", { class: "placements" }, ...t.placements.map((p) => el("li", {},
           el("strong", { text: p.resident }), " → ",
-          p.service ? `${p.node}/${p.service}` : p.covered_by ? `${p.node}: read by config's ${p.covered_by}` : el("span", { class: "why", text: p.reason }))))
+          p.service ? `${p.node}/${p.service}` : p.covered_by ? `${p.node}: read by config's ${p.covered_by}` : el("span", { class: "why", text: p.reason }),
+          p.approved === false ? approvalDetail(p) : null)))
         : el("span", { class: "meta", text: "no residents (leases only)" })),
       el("td", { class: "meta", text: t.kinds.join(", ") || "–" }),
       el("td", { class: "num" }, `${dur(since(t.seen_at))} ago`,
         t.lapsed ? el("span", { class: "sub", text: "lapsed" }) : null,
         t.needs_admin_token && !t.admin_token ? el("span", { class: "sub alert", text: "no admin token: its admin routes will refuse iris" }) : null),
       cell);
-  }) : noRows(5, "No tenant has registered yet. Services register when their cortex client starts, or with their first lease."));
+  }) : registry.locked ? [lockedRow(5)]
+    : noRows(5, "No tenant has registered yet. Services register when their cortex client starts, or with their first lease."));
 
-  fill($("table.node-list tbody"), registry.nodes.map((n) => {
+  fill($("table.node-list tbody"), registry.nodes.length ? registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
     if (n.origin === "agent") {
       if (n.approved === false) {
         // For the address on this row: the broker refuses if another agent has taken the name since (ADR-0021).
         const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
-          title: "let its services have their tenants' admin tokens" });
+          title: APPROVE_HINT });
         ok.addEventListener("click", () => approveNode(n, ok, cell));
-        cell.append(ok);
+        const hint = onceHint(APPROVE_HINT);
+        hint.dataset.needs = "operator"; // hidden with its button (app.css)
+        cell.append(ok, hint);
       }
       // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0020).
       const btn = el("button", { type: "button", class: "btn ghost small", "data-needs": "operator", text: "Forget" });
@@ -514,13 +565,57 @@ function renderRegistry() {
     const st = nodes.get(n.name);
     return el("tr", {},
       el("td", {}, n.name, st?.gpu ? el("span", { class: "sub", text: st.gpu.name }) : null),
-      el("td", {}, el("span", { class: n.origin === "agent" ? "chip tenant" : "chip", text: n.origin === "agent" ? "announced" : "config" })),
+      el("td", {}, registry.locked ? el("span", { class: "meta", text: "–" })
+        : el("span", { class: n.origin === "agent" ? "chip tenant" : "chip",
+          text: { agent: "announced", operator: "added here" }[n.origin] ?? "config" })),
       el("td", {}, el("code", { text: n.agent_url }),
         st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null,
-        n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null),
-      el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null ? "the agent does not list containers (older than this broker?)" : null }),
+        n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null,
+        n.refused ? refusedNote(n.refused) : null),
+      // Locked rows come from /nodes, which carries no container count: that says nothing about the agent.
+      el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null && !registry.locked ? NO_CONTAINERS : null },
+        n.containers == null && !registry.locked ? onceHint(NO_CONTAINERS) : null),
       cell);
-  }));
+  }) : noRows(5, "No GPU hosts yet. Add one on the Connect tab."));
+}
+
+// The last agent that asked for this node's name from another address (/registry `refused`), kept until a Forget.
+const refusedNote = (r) => el("span", { class: "sub alert" }, "refused an announcement from ", el("code", { text: r.agent_url }),
+  ` ${dur(since(r.at))} ago${r.count > 1 ? ` (${r.count} refused in all)` : ""}. If this node moved there, Forget it; if not, give that agent another name.`);
+
+// Everything Approve allows, from the same /registry row as the id it sends, never from another read.
+function approvalDetail(p) {
+  const t = p.target ?? {};
+  const paths = ["health_path", "warm_path", "evict_path", "unload_path"].filter((k) => t[k])
+    .map((k) => `${k.replace("_path", "")} ${t[k]}`);
+  const what = [t.container ? `container ${t.container}` : "no container", `${t.adapter} adapter`, ...paths,
+    ...(t.adapter === "ollama" || t.adapter === "comfyui" ? [`and ${t.adapter}'s own routes`] : []),
+    ...(t.admin_auth ? ["SENDS IT THE TENANT'S ADMIN TOKEN"] : [])];
+  return el("span", { class: "sub alert" }, "not approved: iris sends it nothing. ",
+    el("code", { text: t.base_url }), ` ${what.join(" · ")}`,
+    el("span", { class: "sub" }, `takes leases for ${(t.lease_targets ?? []).join(", ")}`));
+}
+
+function lockedRow(cols) {
+  const btn = el("button", { type: "button", class: "btn ghost small", text: "Enter a token" });
+  btn.addEventListener("click", () => askToken(brokerAcceptsWrites() ? "caller" : "operator",
+    { label: "Registered tenants and where nodes came from need the broker or the operator token." }));
+  return el("tr", {}, el("td", { colSpan: cols, class: "none" }, "Needs a token. ", btn));
+}
+
+// GET /registry with whichever token this tab holds. Without one (or with a wrong one) the page still shows the nodes,
+// from the open /nodes, and says the rest needs a token. Behind ingress the proxy adds the token.
+async function readRegistry() {
+  let res = null;
+  for (const token of [...[getToken("operator"), getToken("caller")].filter(Boolean), null]) {
+    res = await fetch(api("registry"), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+    if (res.ok) return res.json();
+    if (res.status !== 401 && res.status !== 403) throw new Error(`HTTP ${res.status}`);
+    if (!token) break;
+  }
+  const open = await fetch(api("nodes"));
+  if (!open.ok) throw new Error(`HTTP ${open.status}`);
+  return { locked: true, tenants: [], nodes: (await open.json()).map((n) => ({ name: n.name, agent_url: n.agent_url })) };
 }
 
 // The Suite view: one row per labelled service, healthiest problems first so a failing one is at the top.
@@ -543,8 +638,8 @@ function renderSuite() {
     return el("tr", {},
       el("td", {}, e.peer, e.origin === "config" ? el("span", { class: "sub", text: "from the broker config" }) : null),
       el("td", {}, e.service ?? el("span", { class: "meta", text: "–" }),
-        h?.version ? el("span", { class: "sub", text: `v${h.version}${h.contract ? "" : " (off contract)"}` })
-          : h && !h.contract ? el("span", { class: "sub", text: "no ServiceHealth body" }) : null),
+        h?.version ? el("span", { class: "sub", text: `v${h.version}${h.contract ? "" : " (not the Argus health format)"}` })
+          : h && !h.contract ? el("span", { class: "sub", text: "no version or health details" }) : null),
       el("td", { text: e.node ?? "–" }),
       el("td", {}, e.url ? el("code", { text: e.url }) : el("span", { class: "svc-err alert", text: e.reason ?? "not reachable" }),
         e.container ? el("span", { class: "sub", text: `container ${e.container}` }) : null),
@@ -564,9 +659,9 @@ async function loadRegistry() {
   const read = ++registryRead;
   const asOf = nodeEvents;
   try {
-    const [s, r, d] = await Promise.all([fetch(api("services")), fetch(api("registry")), fetch(api("directory"))]);
-    if (!s.ok || !r.ok) throw new Error(`HTTP ${s.ok ? r.status : s.status}`);
-    const [sBody, rBody, dBody] = await Promise.all([s.json(), r.json(), d.ok ? d.json() : null]);
+    const [s, rBody, d] = await Promise.all([fetch(api("services")), readRegistry(), fetch(api("directory"))]);
+    if (!s.ok) throw new Error(`HTTP ${s.status}`);
+    const [sBody, dBody] = await Promise.all([s.json(), d.ok ? d.json() : null]);
     if (read !== registryRead) return;
     [services, registry] = [sBody, rBody];
     directory = dBody; // an older broker has no directory: the Suite tab says so
@@ -662,6 +757,12 @@ async function approveNode(n, btn, cell) {
   if (ok !== null) loadRegistry();
 }
 
+async function approveTenant(tenant, pending, btn, cell) {
+  const ok = await runAction(`operator/tenants/${encodeURIComponent(tenant)}/approve`, `approve:${tenant}`, btn, cell,
+    { json: { approvals: pending.map((p) => p.approval) }, busyLabel: "Approving…", summary: () => "approved", kind: "operator" });
+  if (ok !== null) loadRegistry();
+}
+
 // ---------- token ----------
 // A broker with no caller token refuses every write: say so once and hide the buttons (CSS, body[data-writes]).
 $("#token-btn").addEventListener("click", () => askToken());
@@ -674,6 +775,17 @@ onTokenChange(({ token, broker, proxied }) => {
 });
 
 onTokenChange(({ broker }) => { document.body.dataset.operator = broker ? "on" : "off"; }, "operator");
+
+// A token typed or cleared changes what /registry shows.
+let heldTokens = `${getToken("caller")} ${getToken("operator")}`;
+for (const kind of ["caller", "operator"]) {
+  onTokenChange(() => {
+    const now = `${getToken("caller")} ${getToken("operator")}`;
+    if (now === heldTokens) return;
+    heldTokens = now;
+    scheduleRegistry(0);
+  }, kind);
+}
 
 // ---------- tabs ----------
 // Selection follows focus (arrow keys, Home, End). Hidden panels stay findable with find-in-page where supported.
@@ -833,22 +945,25 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) location.reload();
 
 async function boot() {
   try {
-    const [h, c] = await Promise.all([fetch(api("health")).then((r) => r.json()), fetch(api("config")).then((r) => r.json())]);
-    config = c;
-    order.push(...Object.keys(c.nodes));
+    const [h, known] = await Promise.all([fetch(api("health")).then((r) => r.json()), fetch(api("nodes")).then((r) => r.json())]);
+    order.push(...known.map((n) => n.name).filter((n) => !order.includes(n)));
+    const admission = h.mode === "admission" ? "enforce" : "observe";
     $("#version").textContent = `v${h.version}`;
     setProxied(h.ingress);
     setBrokerToken(h.caller_token);
     setBrokerToken(h.operator_token, "operator");
     renderSnippets();
     $("#report-only").hidden = !h.report_only;
+    $("#report-note").hidden = !h.report_only;
+    $("#report-note").textContent = `report-only: ${$("#report-only").title}`;
     document.body.toggleAttribute("data-report-only", Boolean(h.report_only)); // warm and evict answer 403: no buttons
     // No node in the config: the first one comes from an agent announcing itself, which may never happen. Say how.
     if (!order.length) showNoNodes();
     const mode = $("#mode");
-    mode.textContent = c.admission === "enforce" ? "admission · enforce" : "observe-only";
-    mode.dataset.mode = c.admission;
-    mode.title = c.admission === "enforce" ? "admission enforced: leases queue, spill and evict" : "observe-only: every lease is granted, and whether it would have fit is recorded";
+    mode.textContent = admission === "enforce" ? "admission · enforce" : "observe-only";
+    mode.dataset.mode = admission;
+    mode.title = admission === "enforce" ? "admission enforced: leases queue, spill and evict" : "observe-only: every lease is granted, and whether it would have fit is recorded";
+    $("#mode-note").textContent = mode.title;
   } catch (e) {
     $("#placeholder")?.replaceChildren(`Could not reach the broker: ${e}`);
   }

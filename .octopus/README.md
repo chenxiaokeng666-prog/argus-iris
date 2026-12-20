@@ -14,7 +14,7 @@ Why it was done, what was tested against production and what it cost:
 |---|---|---|
 | `terraform/` | Space, environments, lifecycle, GHCR and GitHub feeds, Git credential, project, release trigger | Terraform |
 | `project/` | Deployment process, runbooks, non-sensitive variables (OCL) | Octopus Config as Code: edit in the UI, it commits to a branch, PR to `dev` |
-| `scripts/` | What each deployment step does | This repo |
+| [`../scripts/deploy/`](../scripts/deploy/) | What each deployment step does; they need no Octopus | This repo |
 | `runbooks/` | What each runbook does | This repo |
 
 The scripts read environment variables only, so each one runs the same by hand as in a step. Each step's inline
@@ -54,13 +54,20 @@ script exports the variables and calls one of them (see [Steps](#steps)).
    | `IRIS_BROKER_URL` | the production broker's URL | Production |
    | `IRIS_AGENT_CONTAINERS` | e.g. `comfyui` | per target |
    | `IRIS_AGENT_TOKEN`, `ARGUS_GPU_BROKER_TOKEN`, `IRIS_OPERATOR_TOKEN`, `ARGUS_ADMIN_TOKEN`, `RAG_CHAT_API_KEY` | | Production only |
+   | `IRIS_AGENT_READ_TOKEN` | the read token derived from `IRIS_AGENT_TOKEN` (below) | Staging only |
+   | `IRIS_ALLOWED_HOSTS` | DNS names iris is reached by, if not private ones ([SECURITY.md](../SECURITY.md)) | |
 
    The deploy step writes the production tokens to `$IRIS_DEPLOY_ROOT/secrets/broker.env` (root, group 8120, mode
    640) and the broker reads them from there, not from its container environment
    ([ADR-0011](../docs/adr/0011-the-broker-reads-its-tokens-from-a-broker-only-file.md)); a changed token restarts it.
    Clearing a variable here does not remove its token: the step keeps what it is not given, so delete the line there.
-   Staging gets no secrets on purpose: the staging broker runs with `IRIS_REPORT_ONLY=1` and no tokens, so it can
-   read everything and change nothing.
+   Staging gets no secret that changes anything: the broker runs with `IRIS_REPORT_ONLY=1`, and its one token reads
+   agents' `/snapshot` and can do nothing else ([ADR-0024](../docs/adr/0024-admin-reads-and-agent-snapshots-need-a-token.md)).
+   Without it, staging cannot read an agent that has a token, and Verify fails. To make it, with `IRIS_AGENT_TOKEN` set:
+
+   ```sh
+   python3 -c 'import hashlib, hmac, os; print(hmac.new(os.environ["IRIS_AGENT_TOKEN"].encode(), b"argus-iris:agent-read:v1", hashlib.sha256).hexdigest())'
+   ```
 
    Edit the process and the non-sensitive variables as OCL in this repo, not in the Octopus UI: a UI save commits
    with the signed-in user's name and email (the login), and pushes at once.
@@ -78,14 +85,17 @@ every file mode 0644), so nothing in the package is executable, although GitHub'
 
 | # | Step | Runs on | Environments | Then |
 |---|---|---|---|---|
-| 1 | Render broker config | tag `iris-broker` | both | `bash "$REPO_DIR/.octopus/scripts/render-config.sh"` |
+| 1 | Render broker config | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/render-config.sh"` |
 | 2 | Approve policy change | Manual intervention; run condition `#{Octopus.Action[Render broker config].Output.NeedsApproval}`; instructions show `#{Octopus.Action[Render broker config].Output.ApprovalReasons}` | Production | |
-| 3 | Deploy agents | tag `iris-agent`, rolling, window 1 | Production | `bash "$REPO_DIR/.octopus/scripts/deploy-agent.sh"` |
-| 4 | Deploy broker | tag `iris-broker` | both | `bash "$REPO_DIR/.octopus/scripts/deploy-broker.sh"` |
-| 5 | Verify | tag `iris-broker` | both | `bash "$REPO_DIR/.octopus/scripts/verify.sh"` |
+| 3 | Deploy broker | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/deploy-broker.sh"` |
+| 4 | Deploy agents | tag `iris-agent`, rolling, window 1 | Production | `bash "$REPO_DIR/scripts/deploy/deploy-agent.sh"` |
+| 5 | Verify | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/verify.sh"` |
 
 Step 1 also references the **GHCR** feed package `smk762/argus-iris` as `argus-iris` (not acquired). Its version becomes
 `IRIS_TAG` and the release trigger watches it.
+
+The broker goes before the agents: an agent with a token answers `/snapshot` only to a broker that sends one
+([ADR-0024](../docs/adr/0024-admin-reads-and-agent-snapshots-need-a-token.md)).
 
 Nothing on a host changes before the approval: step 1 only writes `.next` files beside the deployed ones. A rejected
 change therefore leaves the agents and the broker on the release they were running.
@@ -109,7 +119,7 @@ a deployment never asks for them.
 | Evict resident | `RESIDENT_ID`, `EVICT_MODE` (auto, evict, unload) | `RUNBOOK=evict bash "$REPO_DIR/.octopus/runbooks/broker-call.sh"` |
 | Warm service | `SERVICE_ID`, `WARM_FORCE` | `RUNBOOK=warm bash "$REPO_DIR/.octopus/runbooks/broker-call.sh"` |
 | Restart agent | none; pick the targets when running it (tag `iris-agent`, one at a time) | `bash "$REPO_DIR/.octopus/runbooks/restart-agent.sh"` |
-| Health check | none; scheduled hourly | `IRIS_SKIP_VERSION=1 bash "$REPO_DIR/.octopus/scripts/verify.sh"` |
+| Health check | none; scheduled hourly | `IRIS_SKIP_VERSION=1 bash "$REPO_DIR/scripts/deploy/verify.sh"` |
 
 Guided failure is off for all four, whatever the environment says: Production has it on, and a failed hourly health
 check would otherwise wait for a person and hold up the next one.
@@ -124,6 +134,6 @@ The same scripts without Octopus, from a checkout on the broker host:
 
 ```bash
 IRIS_ENV=production IRIS_TAG=0.2.3 IRIS_CONFIG_BODY="$(cat deploy/iris.yaml)" IRIS_POLICY_BODY="$(cat deploy/policy.yaml)" \
-  .octopus/scripts/render-config.sh
+  scripts/deploy/render-config.sh
 IRIS_ENV=production HOST_IP=0.0.0.0 .octopus/runbooks/health-check.sh
 ```

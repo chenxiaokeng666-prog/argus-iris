@@ -108,7 +108,6 @@ class LeaseLifecycle(RuleBasedStateMachine):
         self.pins: set[str] = set()
         self.blind: set[str] = set()  # nodes whose agent reports no ledger just now
         self.evicting: dict[str, list[str]] = {}  # lease id -> residents the evictor was asked for
-        self.dropped: set[str] = set()  # plans the book dropped with their lease; the evictor may still finish them
         # Lease ids are random, so leases are always drawn in the order the model met them, never sorted by id.
         self.known: dict[str, Known] = {}
         self.gone: dict[str, Known] = {}  # forgotten by the book; a client may still resume one
@@ -168,18 +167,16 @@ class LeaseLifecycle(RuleBasedStateMachine):
             assert r.idle_s is not None and r.idle_s >= MIN_IDLE_S, f"asked to evict {rid}, idle only {r.idle_s} s"
             assert r.tenant is None or r.tenant != rec.tenant, f"asked to evict {rid} for its own tenant's lease"
             assert (r.node, r.model or r.service) not in in_use, f"asked to evict {rid} under a granted lease"
-            # ... nor one an eviction is already running for. The book drops a plan when it forgets the plan's lease,
-            # RETAIN_S on, or when that lease is resumed; a resume does not bring a dropped plan back.
-            running = [plan for other, plan in self.evicting.items() if other not in self.dropped]
-            assert all(rid not in plan for plan in running), f"{rid} is already being evicted"
+            # ... nor one an eviction is already running for, whatever became of the plan's lease
+            assert all(rid not in plan for plan in self.evicting.values()), f"{rid} is already being evicted"
         self.evicting[lease_id] = list(ids)
 
     # --- what the model expects ----------------------------------------------------------------------------------
 
     def leaving(self) -> set[str]:
-        """Residents an eviction is running for, as far as the book knows (it drops a plan when it forgets the plan's
-        lease, and when that lease is resumed: the work is running, so nothing waits for the memory)."""
-        return {rid for lease_id, plan in self.evicting.items() if lease_id not in self.dropped for rid in plan}
+        """Residents an eviction is running for: until the evictor reports back, even when the plan's lease has been
+        resumed or forgotten meanwhile."""
+        return {rid for plan in self.evicting.values() for rid in plan}
 
     def need(self, k: Known, node: str, leaving: frozenset[str] | set[str] = frozenset()) -> int:
         """MB a granted lease adds to the node's ledger: its footprint, less its model if that is loaded there and
@@ -335,8 +332,6 @@ class LeaseLifecycle(RuleBasedStateMachine):
             return
         assert rec.resumed
         k.resumed, k.ended_at = True, None
-        if lease_id in self.evicting:  # it was queued with a plan running: the book drops the plan, as when it forgets
-            self.dropped.add(lease_id)
         self.after(Step("resume", lease_id))
 
     @precondition(lambda self: self.known)
@@ -382,7 +377,6 @@ class LeaseLifecycle(RuleBasedStateMachine):
         """The broker finished a plan: the residents are gone and their memory is back, or none of it was confirmed."""
         lease_id = data.draw(st.sampled_from(list(self.evicting)))
         ids = self.evicting.pop(lease_id)
-        self.dropped.discard(lease_id)
         if confirmed:
             for rid in ids:
                 self.residents.pop(rid, None)
@@ -412,8 +406,6 @@ class LeaseLifecycle(RuleBasedStateMachine):
         self.book.tick()
         for lease_id in forget:
             k = self.gone[lease_id] = self.known.pop(lease_id)
-            if lease_id in self.evicting:
-                self.dropped.add(lease_id)
             rid = k.ask.get("request_id")
             if rid and self.by_request.get((k.tenant, rid)) == lease_id:
                 del self.by_request[(k.tenant, rid)]
@@ -543,27 +535,30 @@ def test_a_retried_request_keeps_its_lease_when_another_with_its_id_is_forgotten
     m.teardown()
 
 
-def test_a_plan_dropped_with_its_lease_does_not_come_back_when_the_lease_is_resumed() -> None:
-    """One path through the model, pinned: the book drops an eviction plan when it forgets the plan's lease, so a
-    ``resume`` of that lease does not bring the plan back, and its resident may be asked for again."""
+def test_a_plan_outlives_its_forgotten_lease_until_the_evictor_reports() -> None:
+    """One path through the model, pinned: forgetting a plan's lease (or resuming it) does not stop the evictor, so
+    its resident stays out of every other plan until the evictor reports back."""
     m = LeaseLifecycle()
     ask = {"wants": "ollama:new:7b", "vram_mb": 3000, "weights": None, "priority": "interactive", "request_id": None}
     ask |= {"ttl_s": 60.0, "wait_s": 0.0, "not_before": None, "deadline": None}
     m.request(tenant="a", **ask)  # fits on neither node: an eviction is asked for
     (first,) = m.known
-    plan = m.evicting[first]
     m.tick(61)  # nobody polled it: dropped from the queue, its eviction still running
-    m.tick(601)  # ... and forgotten, the plan with it
-    assert first not in m.book.leases and first not in m.book._evicting
+    m.tick(601)  # ... and forgotten
+    assert first not in m.book.leases and first in m.book._evicting
 
     class Draw:  # stands in for hypothesis's data: always the first lease
         def draw(self, strategy):
             return first
 
     m.resume(Draw(), as_owner=True)
-    m.request(tenant="b", **ask)  # the same shortfall, so the same resident: nothing the book knows is evicting it
+    leaving = set(m.evicting[first])
+    m.request(tenant="b", **ask)  # the same shortfall, but that resident is already on its way out
     second = next(i for i in m.known if i != first)
-    assert m.evicting[second] == plan
+    assert leaving.isdisjoint(m.evicting.get(second, ())) and m.book.leases[second].state == "queued"
+    check(m)
+    m.evictions_done(Draw(), confirmed=False)  # nothing was freed
+    assert first not in m.book._evicting
     check(m)
     m.teardown()
 
@@ -628,10 +623,10 @@ def test_a_reclaimed_lease_cannot_be_resumed() -> None:
     m.teardown()
 
 
-def test_a_resumed_lease_drops_its_plan_and_the_model_stays_loaded() -> None:
-    """Found by the model, pinned: a ``resume`` of a queued lease drops its eviction plan (the work is running, so
-    the plan is for nobody), and the residents it named count as loaded again: nothing is waiting for their memory.
-    The model kept the plan and judged the next grant for that model as if it had to load it."""
+def test_a_model_stays_leaving_when_the_lease_it_is_evicted_for_is_resumed() -> None:
+    """Found by the model, pinned: a ``resume`` of a queued lease dropped its eviction plan while the evictor went on
+    unloading. A lease for that model was then granted as if it were loaded, and had to load it again once it was
+    gone."""
     m = LeaseLifecycle()
     ask = {"tenant": "a", "priority": "realtime", "request_id": None, "ttl_s": 60.0, "wait_s": 0.0}
     ask |= {"not_before": None, "deadline": None}
@@ -646,12 +641,13 @@ def test_a_resumed_lease_drops_its_plan_and_the_model_stays_loaded() -> None:
             return waiting
 
     m.resume(Draw(), as_owner=True)  # its work was running all along
-    assert waiting not in m.book._evicting and m.leaving() == set()
+    assert m.leaving() == {"n2/ollama-n2/big:13b"}
     check(m)
-    m.request(**ask, wants="ollama:big:13b", vram_mb=3000, weights=0.5)  # 1500 MB beside its loaded weights
-    last = m.book.leases[list(m.known)[-1]]
-    assert (last.state, last.node, last.fits) == ("granted", "n2", True)
+    m.request(**ask, wants="ollama:big:13b", vram_mb=3000, weights=0.5)  # 1500 MB beside loaded weights, 3000 without
+    last = list(m.known)[-1]
+    assert m.book.leases[last].state == "queued"
     check(m)
-    m.evictions_done(Draw(), confirmed=True)  # the evictor had already unloaded it: 3000 MB of n2's 4000
+    m.evictions_done(Draw(), confirmed=True)  # gone: n2 is free, and the model is loaded from scratch
+    assert (m.book.leases[last].state, m.book.leases[last].node) == ("granted", "n2")
     check(m)
     m.teardown()

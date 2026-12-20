@@ -14,7 +14,8 @@ step "render-broker-config" {
                 src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
                 if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
                 export IRIS_IN_OCTOPUS=1 REPO_DIR
-                bash "$REPO_DIR/.octopus/scripts/render-config.sh"
+                scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
+                bash "$scripts/render-config.sh"
                 EOT
             Octopus.Action.Script.ScriptSource = "Inline"
             Octopus.Action.Script.Syntax = "Bash"
@@ -70,27 +71,25 @@ step "approve-policy-change" {
     }
 }
 
-step "deploy-agents" {
-    name = "Deploy agents"
+step "deploy-broker" {
+    name = "Deploy broker"
     properties = {
-        Octopus.Action.MaxParallelism = "1"
-        Octopus.Action.TargetRoles = "iris-agent"
+        Octopus.Action.TargetRoles = "iris-broker"
     }
 
     action {
         action_type = "Octopus.Script"
-        environments = ["production"]
         properties = {
             Octopus.Action.Script.ScriptBody = <<-EOT
-                # Octopus defines get_octopusvariable only in this shell, so pass what the scripts need on as environment.
-                for v in IRIS_ENV IRIS_TAG IRIS_PORT IRIS_AGENT_NODE HOST_IP IRIS_BROKER_URL IRIS_AGENT_CONTAINERS IRIS_AGENT_TOKEN \
-                         IRIS_AGENT_MANAGE_LABEL IRIS_AGENT_URL IRIS_AGENT_POLL_S; do
+                for v in IRIS_ENV IRIS_TAG IRIS_PORT HOST_IP IRIS_AGENT_TOKEN ARGUS_GPU_BROKER_TOKEN IRIS_OPERATOR_TOKEN \
+                         ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY IRIS_AGENT_READ_TOKEN IRIS_ALLOWED_HOSTS; do
                   val=$(get_octopusvariable "$v"); [ -n "$val" ] && export "$v=$val"
                 done
                 src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
                 if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
                 export IRIS_IN_OCTOPUS=1 REPO_DIR
-                bash "$REPO_DIR/.octopus/scripts/deploy-agent.sh"
+                scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
+                bash "$scripts/deploy-broker.sh"
                 EOT
             Octopus.Action.Script.ScriptSource = "Inline"
             Octopus.Action.Script.Syntax = "Bash"
@@ -110,24 +109,28 @@ step "deploy-agents" {
     }
 }
 
-step "deploy-broker" {
-    name = "Deploy broker"
+step "deploy-agents" {
+    name = "Deploy agents"
     properties = {
-        Octopus.Action.TargetRoles = "iris-broker"
+        Octopus.Action.MaxParallelism = "1"
+        Octopus.Action.TargetRoles = "iris-agent"
     }
 
     action {
         action_type = "Octopus.Script"
+        environments = ["production"]
         properties = {
             Octopus.Action.Script.ScriptBody = <<-EOT
-                for v in IRIS_ENV IRIS_TAG IRIS_PORT HOST_IP IRIS_AGENT_TOKEN ARGUS_GPU_BROKER_TOKEN IRIS_OPERATOR_TOKEN \
-                         ARGUS_ADMIN_TOKEN RAG_CHAT_API_KEY; do
+                # Octopus defines get_octopusvariable only in this shell, so pass what the scripts need on as environment.
+                for v in IRIS_ENV IRIS_TAG IRIS_PORT IRIS_AGENT_NODE HOST_IP IRIS_BROKER_URL IRIS_AGENT_CONTAINERS IRIS_AGENT_TOKEN \
+                         IRIS_AGENT_MANAGE_LABEL IRIS_AGENT_URL IRIS_AGENT_POLL_S IRIS_ALLOWED_HOSTS; do
                   val=$(get_octopusvariable "$v"); [ -n "$val" ] && export "$v=$val"
                 done
                 src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
                 if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
                 export IRIS_IN_OCTOPUS=1 REPO_DIR
-                bash "$REPO_DIR/.octopus/scripts/deploy-broker.sh"
+                scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
+                bash "$scripts/deploy-agent.sh"
                 EOT
             Octopus.Action.Script.ScriptSource = "Inline"
             Octopus.Action.Script.Syntax = "Bash"
@@ -163,7 +166,8 @@ step "verify" {
                 src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
                 if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
                 export IRIS_IN_OCTOPUS=1 REPO_DIR
-                bash "$REPO_DIR/.octopus/scripts/verify.sh"
+                scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
+                bash "$scripts/verify.sh"
                 EOT
             Octopus.Action.Script.ScriptSource = "Inline"
             Octopus.Action.Script.Syntax = "Bash"

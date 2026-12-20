@@ -17,6 +17,10 @@ format:  ## Ruff autoformat + autofix
 	$(UV)x ruff@0.15.16 format src/ tests/
 	$(UV)x ruff@0.15.16 check --fix src/ tests/
 
+lock:  ## Re-pin the image's dependencies (version and hashes) in requirements-image.txt
+	$(UV) pip compile pyproject.toml --extra server --extra agent --extra cli --extra zeroconf --universal \
+		--python-version 3.13 --generate-hashes --custom-compile-command "make lock" -o requirements-image.txt
+
 test:  ## Run the test suite
 	$(UV) run --no-sync pytest --tb=short -q
 

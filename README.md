@@ -32,7 +32,7 @@ It runs **standalone**: one machine, one GPU, no other software needed. It is al
        ▼                                   ▼                   ▼
  ┌───────────────────────── broker (:8120) ─────────────────────────┐
  │  queue and admission · VRAM ledger · residency policy · registry │
- │  adapters: ComfyUI · Ollama · argus-http · external              │
+ │  adapters: ComfyUI · Ollama · llama.cpp · vLLM · SGLang · others │
  └────────┬──────────────────────┬──────────────────────┬───────────┘
    agent @ rtx3090        agent @ rtx4060        agent @ gtx1070
    NVML, cgroups, allow-listed container start/stop/restart
@@ -41,11 +41,13 @@ It runs **standalone**: one machine, one GPU, no other software needed. It is al
 ## What it does
 
 - **Reserves VRAM.** With `admission: enforce`, a lease that does not fit is queued, sent to another node that has
-  room, or given room by evicting the least recently used idle models. Priority classes age, so nothing starves.
+  room, or given room by evicting the least recently used idle models. Priority classes age, so nothing starves (with preemption on, only up to `batch`).
 - **Checks the GPU, not the service.** An eviction counts only when NVML shows the memory came back. What a service
   keeps anyway (a CUDA context, an allocator cache) is measured and reported.
 - **Survives clients that don't clean up.** Leases expire without heartbeats. A job that heartbeats but does no GPU
   work is flagged as stalled and asked to yield.
+- **Takes the GPU back politely.** With `preempt_by_priority: true` (and `admission: enforce`), a higher class that
+  cannot fit asks preemptible background and batch leases to yield at their next safe point. Off by default.
 - **Fails open.** If the broker is down, the client falls back to its local lease and work continues.
 - **Is adopted gradually.** Admission starts in `observe`, and each residency rule only reports until it says
   `enforce: true`.
@@ -58,7 +60,10 @@ Five minutes, nothing to clone or build. You need an NVIDIA GPU and Docker with 
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 (check: `docker run --rm --gpus all ubuntu nvidia-smi`).
 
-Linux or macOS:
+On a Mac, a Raspberry Pi or another machine without an NVIDIA GPU, run the broker alone:
+[docs/install.md](docs/install.md#macos-and-raspberry-pi-broker-only). That page also lists what each platform needs.
+
+Linux:
 
 ```bash
 mkdir iris && cd iris
@@ -94,18 +99,25 @@ Open **http://localhost:8120/ui/**. Within a few seconds you should see:
   `docker compose exec broker argus-iris token` for warm, evict and leases, and
   `docker compose exec broker argus-iris token --operator` for the **Manage** tab, where you add services and GPU hosts.
 
-Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the broker and agent are doing, and
+The standalone compose file listens on 127.0.0.1 only. Host networking on Docker Desktop, which that file needs,
+does not publish these ports on the LAN. `docker compose logs -f` shows what the broker and agent are doing, and
 `docker compose down` stops both. The tokens live in the `iris-state` volume with the registrations, so
-`docker compose down -v` deletes them, and the next start makes new ones.
+`docker compose down -v` deletes them, and the next start makes new ones. This loopback claim is that compose file
+only, not the multi-host setup below.
 
 **Without Docker** (Python 3.12+, Linux or macOS shell), with [uv](https://docs.astral.sh/uv/) and the same two YAML files, in two terminals:
 
 ```bash
 IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
-uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml      # broker + dashboard, :8120
+IRIS_STATE_DIR="$PWD/state" IRIS_GENERATE_CALLER_TOKEN=1 \
+  uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml    # broker + dashboard, :8120
 ```
 
-`pip install 'argus-iris[server,agent,cli]'` works too.
+`IRIS_GENERATE_CALLER_TOKEN=1` makes the broker create its tokens; without them every route that changes something
+answers 403. Print one with `IRIS_STATE_DIR="$PWD/state" uvx --from 'argus-iris[server,cli]' argus-iris token -c iris.yaml`
+(add `--operator` for the Manage tab's).
+
+`pip install 'argus-iris[server,agent,cli]'` works too. A plain `pip install argus-iris` includes the `argus-iris` command; `serve` needs the server extra and `agent` the agent extra.
 
 ## Platforms
 
@@ -120,12 +132,15 @@ uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy polic
 
 The image is `linux/amd64` and, from 0.4.0, `linux/arm64`. On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
 
+[docs/install.md](docs/install.md) has each platform's prerequisites and how to check the install worked.
+
 ## More GPUs and more hosts
 
 One broker watches every GPU, and each GPU is a node. A machine with two cards still runs one agent: list two nodes
 in `iris.yaml` with the same `agent_url` and `gpu: 0` and `gpu: 1` (the NVML index, as `nvidia-smi -L` numbers them).
 For another host, the
-repository's [compose.yaml](https://github.com/smk762/argus-iris/blob/dev/compose.yaml) runs the broker and that host's agent with addresses on your LAN:
+repository's [compose.yaml](https://github.com/smk762/argus-iris/blob/dev/compose.yaml) runs the broker and that host's agent with addresses on your LAN.
+The multi-host agent listens on the LAN and holds the Docker socket:
 
 ```bash
 git clone https://github.com/smk762/argus-iris && cd argus-iris

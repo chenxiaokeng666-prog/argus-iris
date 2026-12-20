@@ -316,7 +316,7 @@
       "type": "object"
     },
     "LeaseRecord": {
-      "description": "A lease as the broker keeps it: the request, resolved against the tenant's manifest, plus what happened.",
+      "description": "A lease as ``GET /leases``, ``GET /queue`` and ``GET /events`` send it: the lease book's record and its place\nin the queue.",
       "properties": {
         "active_at": {
           "anyOf": [
@@ -574,6 +574,19 @@
           ],
           "default": null,
           "title": "Peak Vram Mb"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A queued lease's place in the whole queue, 0 served next; null otherwise. The queue is served by aged class, then fewest grants, then arrival, so it is not arrival order. Added in 1.1.",
+          "title": "Position"
         },
         "preemptible": {
           "title": "Preemptible",
@@ -906,7 +919,7 @@
       "type": "object"
     },
     "ReadEvents": {
-      "description": "``GET /events`` (Server-Sent Events): each field is an event name, and its type the event's JSON ``data``.\n\nOn connect the stream sends a ``node`` for every node and a ``lease`` for every active lease, then one ``ready``:\na node or lease the client held that was not sent before it is gone. After that, one event per change. A\n``lease`` whose ``state`` is refused, expired or released is that lease's last. Nothing says a node was removed\nwhile connected: read ``GET /nodes`` for that. A comment line every 15 s keeps the connection open.",
+      "description": "``GET /events`` (Server-Sent Events): each field is an event name, and its type the event's JSON ``data``.\n\nOn connect the stream sends a ``node`` for every node and a ``lease`` for every active lease, then one ``ready``:\na node or lease the client held that was not sent before it is gone. After that, one event per change. A\n``lease`` whose ``state`` is refused, expired or released is that lease's last. A queued lease is sent again when\nits ``position`` changes. Nothing says a node was removed\nwhile connected: read ``GET /nodes`` for that. A comment line every 15 s keeps the connection open.",
       "properties": {
         "lease": {
           "$ref": "#/$defs/LeaseRecord"
@@ -927,7 +940,7 @@
       "type": "object"
     },
     "ReadSurface": {
-      "description": "The surface itself, not a payload: each field but ``read_surface_version`` and ``events`` is a ``GET`` route of that\nname, and its type what the route returns. ``/nodes/{name}`` returns one ``NodeState``.",
+      "description": "The surface itself, not a payload: each field but ``read_surface_version`` is a ``GET`` route of that name, and its\ntype what the route returns. ``events`` is ``GET /events``, a Server-Sent Events stream, so its type maps each event\nname to that event's JSON data. ``/nodes/{name}`` returns one ``NodeState``.",
       "properties": {
         "events": {
           "$ref": "#/$defs/ReadEvents"
@@ -959,7 +972,7 @@
           "type": "array"
         },
         "read_surface_version": {
-          "default": "1.0",
+          "default": "1.1",
           "title": "Read Surface Version",
           "type": "string"
         },
@@ -1205,6 +1218,9 @@
       "enum": [
         "comfyui",
         "ollama",
+        "llama-cpp",
+        "vllm",
+        "sglang",
         "argus-http",
         "external",
         "process"
@@ -1217,7 +1233,7 @@
       "description": "One row of ``GET /services``: a service iris reads, as configured. Whether it is up now, and what it holds, is\non its node (``NodeState.services``, ``NodeState.residents``). A row carries more of the service's configuration\nthan this; only these fields are promised.",
       "properties": {
         "adapter": {
-          "description": "comfyui, ollama, argus-http or external; a later minor may add one.",
+          "description": "comfyui, ollama, llama-cpp, vllm, sglang, argus-http or external; a later minor may add one.",
           "title": "Adapter",
           "type": "string"
         },
@@ -1392,7 +1408,7 @@
           "type": "string"
         },
         "read_surface_version": {
-          "default": "1.0",
+          "default": "1.1",
           "title": "Read Surface Version",
           "type": "string"
         },

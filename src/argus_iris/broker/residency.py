@@ -31,7 +31,9 @@ are handed over one at a time (#6).
 - **External services** (``adapter: external``): iris cannot free one unless it has ``evict_by: stop``; then
   idle-kill stops its container, and so may admission when a lease needs the room, both only while the matching rule
   is enforced (a rule with nothing but ``enforce: true`` opts it into admission alone). One admission stopped is
-  warmed again (the agent starts it) once no lease is active on its node and the node can admit it.
+  warmed again (the agent starts it) once no lease is active on its node and the node can admit it. A llama-server
+  that is not a router, a vLLM and an SGLang are treated the same way: iris calls no unload route on them. A pinned
+  llama-cpp, vllm or sglang resident is never evicted, but iris does not restore one.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from argus_cortex import utc_now
 
 from argus_iris.broker.config import ServiceConfig
 from argus_iris.broker.policy import Policy, ResidentRule
-from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, on_gpu
+from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, no_unload, on_gpu
 from argus_iris.models import NodeState, Resident, ResidentPolicy, ResidentSource
 
 if TYPE_CHECKING:
@@ -167,8 +169,8 @@ class Residency:
     ) -> tuple[str | None, str | None]:
         ollama = r.source == ResidentSource.OLLAMA
         left = (r.expires_at - now).total_seconds() if r.expires_at else None
-        external = r.source == ResidentSource.EXTERNAL
-        stoppable = external and (svc := self._service(r)) is not None and svc.evict_by == "stop"
+        fixed = no_unload(r)
+        stoppable = fixed and (svc := self._service(r)) is not None and svc.evict_by == "stop"
         if pinned:
             if ollama and (r.expires_at is None or r.expires_at - now < PIN_HORIZON):
                 return "pin", "pinned: keep_alive -1"
@@ -186,13 +188,15 @@ class Residency:
             if ollama and left is not None and left < REFRESH_MARGIN_S and left < due:
                 return "extend", f"keep_alive to {int(due + REFRESH_MARGIN_S)}s"
             return None, None
-        if r.source == ResidentSource.PROCESS or (external and not stoppable):
+        if r.source == ResidentSource.PROCESS or (fixed and not stoppable):
             return None, "due, but iris has no adapter for it"
         state = r.detail.get("model_state")
         if state == "cpu":
             # Evicted to the CPU: warm in host RAM, and what it still holds on the GPU is the price of that. A
             # restart would throw the warm copy away, so only once the service has unloaded it fully.
-            if rule.unload_after is not None and rule.idle_kill is not None and idle is not None:
+            # Not a server iris has no unload route for: something else put it to sleep, and here "unload" would be
+            # a container stop.
+            if not fixed and rule.unload_after is not None and rule.idle_kill is not None and idle is not None:
                 left_s = rule.idle_kill + rule.unload_after - idle
                 if left_s <= 0:
                     return "unload", "on the CPU past unload_after: unload fully"
@@ -351,8 +355,10 @@ class Residency:
             until = self._cooldown.get(r.id)
             if until and now < until:
                 continue
-            self._cooldown[r.id] = now + timedelta(seconds=COOLDOWN_S)
             svc = self._service(r)
+            if svc is not None and svc.pending:
+                continue  # no operator approved it: nothing to try, and nothing to log every cooldown
+            self._cooldown[r.id] = now + timedelta(seconds=COOLDOWN_S)
             if v.next == "restart":
                 if svc is None or not svc.container or (r.node, svc.container) in restarted:
                     continue

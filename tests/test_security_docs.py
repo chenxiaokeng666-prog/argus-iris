@@ -11,6 +11,16 @@ def test_cuda_visible_devices_is_paired_with_pci_bus_order() -> None:
     assert "CUDA_VISIBLE_DEVICES" in text
 
 
+def test_agent_reads_are_not_an_open_snapshot_for_prometheus() -> None:
+    """DESIGN.md must not offer an unauthenticated /snapshot as the Prometheus scrape."""
+    text = (ROOT / "DESIGN.md").read_text()
+    assert "reads (`/snapshot`, `/metrics`, `/health`) need no token" not in text
+    assert "monitoring network" in text
+    assert "loopback proxy" in text
+    assert "Prometheus scrapes `/metrics`" in text
+    assert "behind the broker→agent token" in text
+
+
 def test_the_docker_socket_is_described_as_root_equivalent() -> None:
     text = (ROOT / "docs" / "compatibility.md").read_text()
     assert "host-root-equivalent" in text
@@ -22,3 +32,15 @@ def test_the_home_assistant_guide_says_the_token_needs_a_trusted_link() -> None:
     text = (ROOT / "docs" / "home-assistant.md").read_text()
     assert "TLS" in text
     assert "Plain HTTP" in text
+
+
+def test_the_home_assistant_sensors_degrade_when_the_node_is_missing() -> None:
+    # A missing gpu0 node makes `first` return Undefined; `.gpu` on that raises in Jinja, so every
+    # gpu0 lookup needs a default, and the availability guard must read `.get('gpu')`: on `{}`,
+    # `.gpu` is Undefined and `Undefined is not none` is true, which would keep the sensor available.
+    text = (ROOT / "docs" / "home-assistant.md").read_text()
+    lookups = text.count("selectattr('name', 'eq', 'gpu0') | first")
+    assert lookups > 0
+    assert text.count("selectattr('name', 'eq', 'gpu0') | first | default({})") == lookups
+    assert "| first | default({})).get('gpu') is not none" in text
+    assert ").gpu is not none" not in text

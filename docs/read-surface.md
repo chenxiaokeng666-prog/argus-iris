@@ -14,7 +14,7 @@ Reading needs no token. Memory is MiB (`*_mb`), durations are seconds (`*_s`), a
 `GET /health` carries the version of this surface in its `wire` block:
 
 ```json
-{"service": "argus-iris", "version": "0.4.0", "wire": {"read_surface_version": "1.0", "lease_version": "1.1"}}
+{"service": "argus-iris", "version": "0.4.0", "wire": {"read_surface_version": "1.1", "lease_version": "1.1"}}
 ```
 
 `read_surface_version` is `MAJOR.MINOR`. It is not the package version: it moves only when this surface does.
@@ -46,11 +46,11 @@ shapes, but nothing checked them.
 | `GET /residents` | list of `Resident` | Every node's residents; `?node=` filters. |
 | `GET /services` | list of `ServiceEntry` | What is configured. Whether a service is up is on its node. |
 | `GET /leases` | list of `LeaseRecord` | Queued or granted now. `?all=true` adds recently ended ones; `?node=`, `?tenant=` filter. |
-| `GET /queue` | list of `LeaseRecord` | Queued leases, oldest first. |
+| `GET /queue` | list of `LeaseRecord` | Queued leases, oldest first (`position` is the serving order). |
 | `GET /events` | Server-Sent Events | See below. |
 | `GET /auth/caller` | nothing (204) | Checks a caller token. See below. |
 
-Not promised: `/config`, `/policy`, `/registry`, `/operator` and the dashboard's own files. `/tenants`, `/directory`
+Not promised: `/config`, `/policy`, `/registry` (all three need a token, ADR-0024), `/operator` and the dashboard's own files. `/tenants`, `/directory`
 and the lease write routes follow argus-cortex's `tenant_version`, `directory_version` and `lease_version`.
 `/metrics` is listed in [operating.md](operating.md).
 
@@ -68,7 +68,9 @@ and the lease write routes follow argus-cortex's `tenant_version`, `directory_ve
 - **`ServiceEntry`:** `id` (what `POST /services/{id}/warm` takes), `node`, `adapter`, `base_url`, `container`,
   `origin`.
 - **`LeaseRecord`:** `lease_id`, `tenant`, `kind`, `target`, `state` (`queued`, `granted`, `refused`, `expired`,
-  `released`), `reason`, `node`, `vram_mb`, `priority`, `created_at`, `granted_at`, `ended_at`.
+  `released`), `reason`, `node`, `vram_mb`, `priority`, `created_at`, `granted_at`, `ended_at`, and `position` (since
+  1.1): a queued lease's place in the whole queue, 0 served next, else `null`. Sort by it rather than ranking leases
+  yourself.
 
 ### Joining residents to services
 
@@ -89,7 +91,7 @@ matches.
 | Event | Body | Sent when |
 |---|---|---|
 | `node` | `NodeState` | The node changed: a resident came or went, its memory moved, a service went up or down, its agent became reachable or not. A poll that changed nothing sends nothing. |
-| `lease` | `LeaseRecord` | The lease was queued, granted, moved in the queue, heartbeat with new figures, or ended. |
+| `lease` | `LeaseRecord` | The lease was queued, granted, moved in the queue (its `position` or what it waits for changed), heartbeat with new figures, or ended. |
 | `ready` | `StreamReady` | Once, after the replay on connect. |
 
 - **On connect** the stream replays the current state: one `node` per node and one `lease` per active lease, then

@@ -8,7 +8,8 @@ after an idle watcher left it down.
 
 Evicting a resident frees its VRAM through its adapter (DESIGN.md, "Adapters"): Ollama is sent ``keep_alive: 0`` for
 the model, ComfyUI ``POST /free`` (all its models: it is one resident), and an argus-http service its ``evict_path``
-(GPU to CPU, kept warm) or ``unload_path``. An external service has no such route: one configured with
+(GPU to CPU, kept warm) or ``unload_path``, and a llama.cpp router ``POST /models/unload`` for each model it runs. An
+external service, vLLM, SGLang or a single-model llama.cpp server has no such route: one configured with
 ``evict_by: stop`` is freed by having its node's agent stop its container, and every other is refused. A busy
 resident is refused with 409, never interrupted. iris then re-polls the node until the memory is back by the agent's
 NVML view, and reports what the resident still holds: an unloaded
@@ -28,8 +29,8 @@ import structlog
 from argus_cortex.gpu_wire import ResidentActionReply, ResidentBusyReply
 from pydantic import BaseModel, ValidationError
 
-from argus_iris.broker.config import ServiceConfig
-from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, on_gpu
+from argus_iris.broker.config import RegisteredService, ServiceConfig
+from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, no_unload, on_gpu
 from argus_iris.models import NodeState, Resident, ResidentSource
 
 if TYPE_CHECKING:
@@ -59,12 +60,20 @@ class WarmResult(BaseModel):
     detail: str | None = None
 
 
+def _require_approval(svc: ServiceConfig) -> None:
+    if isinstance(svc, RegisteredService) and not svc.approved:
+        raise ActionError(
+            f"{svc.id} is waiting for an operator to approve it (tenant {svc.tenant}): iris sends it nothing yet", 409
+        )
+
+
 async def _start_container(broker: Broker, svc: ServiceConfig) -> None:
     await container_action(broker, svc, "start")
 
 
 async def container_action(broker: Broker, svc: ServiceConfig, action: Literal["start", "stop", "restart"]) -> None:
     """Ask the node's agent to start, stop or restart *svc*'s container (the agent's own allowlist still applies)."""
+    _require_approval(svc)
     node = broker.config.nodes.get(svc.node)
     if node is None:
         raise ActionError(f"cannot {action} {svc.container}: node {svc.node!r} is not known", 409)
@@ -137,6 +146,7 @@ async def warm_service(
         raise ActionError(f"no service {service_id!r}", 404)
     if svc.adapter == "ollama":
         raise ActionError("an Ollama model is warmed by a lease naming it, not per service", 422)
+    _require_approval(svc)
     if not force:
         _warm_room(broker, svc)
     adapter = broker.adapter(svc.id)
@@ -218,12 +228,21 @@ def _plan(
     svc: ServiceConfig, resident: Resident, mode: EvictMode
 ) -> tuple[Literal["unload", "evict", "stop"], str, dict | None]:
     """(action, route, JSON body) for evicting *resident* of *svc*."""
-    if resident.source == ResidentSource.EXTERNAL:
+    if no_unload(resident):
         if svc.evict_by != "stop":
-            raise ActionError(f"{svc.id} is an external service: iris cannot free it through an adapter", 422)
+            what = {"external": "an external service", "llama-cpp": "not a llama.cpp router"}.get(
+                svc.adapter, f"a {svc.adapter} server"
+            )
+            raise ActionError(f"{svc.id} is {what}: iris cannot free it through an adapter", 422)
         if mode == "evict":
             raise ActionError(f"{svc.id} has no CPU stage: evicting it stops its container", 422)
         return "stop", f"/containers/{svc.container}/stop", None
+    if resident.source == ResidentSource.LLAMA_CPP:
+        if mode == "evict":
+            raise ActionError("llama.cpp has no CPU stage: use unload", 422)
+        if not _llama_models(resident):
+            raise ActionError(f"{resident.id}: the router has no model loaded to unload", 422)
+        return "unload", "/models/unload", None
     if resident.source == ResidentSource.OLLAMA:
         if mode == "evict":
             raise ActionError("Ollama has no CPU stage: use unload", 422)
@@ -282,6 +301,7 @@ async def evict_resident(
     svc = next((s for s in broker.config.services if s.id == resident.service), None)
     if svc is None:  # pragma: no cover - a non-process resident always comes from a configured service
         raise ActionError(f"no service {resident.service!r}", 404)
+    _require_approval(svc)
     if resident.busy:
         raise ActionError(f"{resident_id} is busy: nothing was done; retry after the work finishes", 409)
     action, route, body = _plan(svc, resident, mode)
@@ -291,6 +311,8 @@ async def evict_resident(
         # Its clients fall back elsewhere (evict_by's premise); iris cannot see its work in flight, so a stop only
         # follows the agent's idle reading: admission and idle-kill both wait for idle_s first.
         await container_action(broker, svc, "stop")
+    elif resident.source == ResidentSource.LLAMA_CPP:
+        await _llama_unload(broker.client, svc, _llama_models(resident))
     else:
         try:
             if resident.source == ResidentSource.OLLAMA:  # keep_alive 0, through /api/embed for an embedding model
@@ -360,6 +382,29 @@ async def evict_resident(
     return result
 
 
+def _llama_models(resident: Resident) -> list[str]:
+    """Every model the router has a process for, a sleeping one's included (it still holds a CUDA context)."""
+    return [*resident.detail.get("models", []), *resident.detail.get("sleeping", [])]
+
+
+async def _llama_unload(client: httpx.AsyncClient, svc: ServiceConfig, models: list[str]) -> None:
+    """Unload each of *models* from a llama.cpp router, waiting for its process to exit."""
+    for model in models:
+        try:
+            resp = await client.post(
+                f"{svc.base_url}/models/unload",
+                params={"wait": "1"},
+                json={"model": model},
+                headers=svc.headers(),
+                timeout=httpx.Timeout(120.0),
+            )
+        except httpx.HTTPError as exc:
+            raise ActionError(f"{svc.id} /models/unload of {model} failed: {exc}") from exc
+        # Gone by itself since the poll (the router's own LRU, another client): that is what was wanted.
+        if resp.status_code >= 400 and "model is not running" not in resp.text:
+            raise ActionError(f"{svc.id} /models/unload of {model}: HTTP {resp.status_code} {resp.text[:200]}")
+
+
 async def _ollama_keep_alive(
     client: httpx.AsyncClient, svc: ServiceConfig, body: dict, timeout_s: float
 ) -> tuple[str, httpx.Response]:
@@ -390,6 +435,7 @@ async def set_keep_alive(broker: Broker, resident: Resident, keep_alive: str | i
     svc = next((s for s in broker.config.services if s.id == resident.service), None)
     if svc is None:  # a pin restored for a service the config no longer has
         raise ActionError(f"unknown service {resident.service!r} for {resident.model}", 404)
+    _require_approval(svc)
     body: dict = {"model": resident.model, "keep_alive": keep_alive}
     if ctx := resident.detail.get("context_length"):
         body["options"] = {"num_ctx": ctx}

@@ -36,6 +36,12 @@
     </div>
   </header>
 
+  <!-- What the header chips say on hover, for a touch screen (app.js fills them). -->
+  <div class="touch-only chip-notes">
+    <p id="mode-note"></p>
+    <p id="report-note" hidden></p>
+  </div>
+
   <p class="notice" id="readonly" hidden>
     <strong>Read-only.</strong> This broker has no <code>ARGUS_GPU_BROKER_TOKEN</code>, so leases, registrations and the
     warm, evict and forget buttons are off. Everything else here is live. Set it in the broker's token file, or start
@@ -64,12 +70,13 @@
       <div class="stack">
         <p class="lede">Every service iris reads. <strong>config</strong> entries come from <code>iris.yaml</code>;
           <strong>registered</strong> ones came from a tenant's <code>gpu-tenant.yaml</code> and were placed where a node
-          agent reports their container. Config wins where both name the same container.</p>
+          agent reports their container; ones <strong>added here</strong> came from the Manage tab. Config wins where
+          config and a tenant name the same container.</p>
         <div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-services">
           <table class="services-all">
             <caption id="cap-services">Services</caption>
             <thead><tr><th scope="col">Service</th><th scope="col">Node</th><th scope="col">Origin</th>
-              <th scope="col">Reached at</th><th scope="col">Status</th><th scope="col">Control</th>
+              <th scope="col">Reached at</th><th scope="col">Status</th><th scope="col">Adapter · control</th>
               <th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody><tr><td colspan="7" class="none">loading…</td></tr></tbody>
           </table>
@@ -122,7 +129,7 @@
             <pre tabindex="0"><code id="snippet-yaml"></code></pre>
             <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-yaml" aria-label="Copy iris.yaml services example">Copy</button><span class="copy-tip" role="status"></span></span>
           </div>
-          <p class="meta">Any other HTTP service (vLLM, llama.cpp, LM Studio) works with <code>adapter: external</code> and
+          <p class="meta">Any other HTTP service (LM Studio, say) works with <code>adapter: external</code> and
             its health path: iris then shows it up or down and counts its memory.
             <a href="https://github.com/smk762/argus-iris/blob/dev/docs/compatibility.md#workloads-without-their-own-adapter" target="_blank" rel="noopener">More</a></p>
           <p>Or add it from <a href="#manage" data-show="add-service">Manage</a>, with no restart: it tests the address
@@ -143,6 +150,15 @@
               <input id="pair-node" name="node" required pattern="[a-z0-9][a-z0-9._\-]{0,62}" autocomplete="off"
                 spellcheck="false" aria-describedby="pair-node-hint" data-error="pair-node-error">
               <span class="error-msg" id="pair-node-error">Error: use lower-case letters, digits, dots and dashes, starting with a letter or digit.</span>
+            </div>
+            <div class="field">
+              <label for="pair-address">The GPU machine's address on your network</label>
+              <span class="hint" id="pair-address-hint">The agent listens on this address only. It holds the Docker socket, so never
+                use a public one.</span>
+              <input id="pair-address" name="address" required autocomplete="off" spellcheck="false"
+                pattern="(?!0\.|127\.)((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
+                placeholder="192.168.1.20" aria-describedby="pair-address-hint" data-error="pair-address-error">
+              <span class="error-msg" id="pair-address-error">Error: enter the machine's IPv4 address, like 192.168.1.20.</span>
             </div>
             <div class="field">
               <label for="pair-broker">This broker's address, as the GPU machine reaches it</label>
@@ -271,7 +287,8 @@ residents:
     <form method="dialog" id="token-form">
       <h2 id="token-title">Broker token</h2>
       <p class="meta" id="token-help">Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a
-        bearer token. It is kept in this tab's session storage only.</p>
+        bearer token (on a standalone install, <code>argus-iris token</code> prints it). It is kept in this tab's session
+        storage only.</p>
       <label for="token-input">Token</label>
       <input id="token-input" type="password" autocomplete="off" spellcheck="false" autofocus>
       <div class="actions">
@@ -308,6 +325,9 @@ residents:
         <select id="svc-adapter" name="adapter" required data-error="svc-adapter-error">
           <option value="ollama">Ollama</option>
           <option value="comfyui">ComfyUI</option>
+          <option value="llama-cpp">llama.cpp server</option>
+          <option value="vllm">vLLM</option>
+          <option value="sglang">SGLang</option>
           <option value="argus-http">Argus service (resident contract)</option>
           <option value="external">Other HTTP service (up or down only)</option>
         </select>

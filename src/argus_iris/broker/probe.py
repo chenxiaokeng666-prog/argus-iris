@@ -20,7 +20,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 DOCS = [
     "https://github.com/smk762/argus-iris/blob/dev/docs/operating.md#troubleshooting",
@@ -38,7 +38,11 @@ class Step(BaseModel):
 
 class Hint(BaseModel):
     problem: str
-    try_: list[str] = Field(default_factory=list, serialization_alias="try")
+    try_: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("try", "try_"),
+        serialization_alias="try",
+    )
 
 
 class ProbeResult(BaseModel):
@@ -84,9 +88,11 @@ def _command_source(source: str | None) -> str:
         except ValueError:
             net = None
         if net is not None:
+            # An IPv6 scope id ("fe80::1%...") is free text that ipaddress keeps: rebuild from the number to drop it.
+            address = type(net.network_address)(int(net.network_address))
             if net.prefixlen == net.max_prefixlen:
-                return str(net.network_address)
-            return str(net)
+                return str(address)
+            return f"{address}/{net.prefixlen}"
     return "<the broker's address>"
 
 
@@ -164,9 +170,8 @@ async def _fetch_limited(
     """
     headers = {"Accept-Encoding": "identity"}
     async with client.stream("GET", url, headers=headers, timeout=timeout_s, follow_redirects=False) as resp:
-        body = await _read_capped(resp, MAX_BODY_BYTES)
-        if resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity"):
-            body = b""
+        compressed = resp.headers.get("content-encoding", "identity").strip().lower() not in ("", "identity")
+        body = b"" if compressed else await _read_capped(resp, MAX_BODY_BYTES)
         return resp.status_code, resp.headers.get("content-type"), resp.headers.get("location"), body
 
 

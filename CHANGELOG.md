@@ -4,6 +4,77 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Security: read before upgrading
+
+- **Upgrade the broker before the agents.** An agent with `IRIS_AGENT_TOKEN` now wants a token on `/snapshot`; an
+  older broker sends none and would see the node as down. A node added from Manage whose agent has a token must
+  announce itself (`IRIS_BROKER_URL`) (ADR-0024). The Octopus process now deploys the broker first.
+- `/config`, `/policy`, `/registry` and `/tenants` need the caller or operator token (ADR-0024).
+- The broker and agent answer 421 to a `Host` that is a public-style DNS name. List yours in `IRIS_ALLOWED_HOSTS`
+  (a tailnet name, for instance) (ADR-0023).
+- A tenant's new or changed service gets no request from iris until an operator approves it on the **Services** tab.
+  Services registered before the upgrade stay approved (ADR-0025).
+- That approval also covers the lease targets the service claims (its name, adapter and `target`), shown beside
+  **Approve**: a re-registration cannot keep its approval and take another service's leases. A service approved on a
+  development build of 0.6.0 needs approving again (#238, ADR-0026).
+- The pairing command publishes the agent on the address you type, not on every interface, and has the agent
+  announce that address (`IRIS_AGENT_URL`).
+- Request bodies are capped at 1 MiB, validation errors no longer echo input, and `/docs`, `/redoc` and
+  `/openapi.json` are gone.
+- Containers run read-only, with no capabilities and `no-new-privileges`. The image's dependencies are locked by hash,
+  and `uv` is no longer in it.
+
+### Added
+
+- `adapter: llama-cpp` for llama.cpp's `llama-server` (#208): the models it has loaded and whether it is working. A
+  router is evicted with `POST /models/unload`, confirmed by NVML; a single-model server has no unload route and is
+  freed only with `evict_by: stop`. Start it with `--metrics`, or iris's `/slots` read keeps it from sleeping. A new
+  `source` value, `llama-cpp`, in the read surface. See [compatibility.md](docs/compatibility.md#llamacpps-server).
+- `adapter: vllm` (#207) and `adapter: sglang` (#209): the model each serves and whether it is working. iris frees
+  their memory only with `evict_by: stop`; it calls neither vLLM's sleep mode nor SGLang's
+  `release_memory_occupation`, after which a server answers nothing until woken. Two new `source` values, `vllm` and
+  `sglang`, in the read surface. Not yet tried against a real server. See
+  [compatibility.md](docs/compatibility.md#vllm-and-sglang).
+- `GET /leases`, `GET /queue` and the `lease` events of `GET /events` carry `position`, a queued lease's place in the
+  queue (read surface 1.1), and a queued lease is sent again when its place changes. The dashboard lists queued leases
+  in the order the broker will serve them, after the granted ones, and shows each one's place (#147).
+- Preemption by priority (#195): with `admission: enforce` and `preempt_by_priority: true`, a queued lease that cannot
+  otherwise fit asks preemptible leases of a lower class to yield, and a lease that does not ends `yield_grace_s`
+  (120 s) after it was told, while ending it would still make room. Off by default, where iris only logs whom it would ask (`lease_would_yield`,
+  `iris_lease_preemptions_total`). See ADR-0022.
+- Dashboard: a node whose name another agent asked for from a second address says so on its row under
+  **Services** > **Nodes**, and the **Services** tab is marked (#221).
+- Docs: [home-assistant.md](docs/home-assistant.md) says what to open when Home Assistant is on its own VLAN (one
+  broker per fleet, the connections each layout needs, TLS across the boundary, zeroconf not crossing subnets), and
+  [operating.md](docs/operating.md) has an upgrade order from 0.2.x and a `registrations_unreadable` entry.
+
+### Fixed
+
+- Resuming (or forgetting) a queued lease no longer drops its eviction from the book while the eviction is still
+  running. A lease for the model being unloaded was granted as if it were loaded, and could not fit once it was gone.
+- A lease naming a model is no longer placed on a single-model llama.cpp server that serves another one while a server
+  that does is configured (#232).
+- A lease that names a model on a ComfyUI, argus-http or external service (`comfyui:flux`) now counts as using that
+  service, so idle-kill leaves it alone and its priority class is remembered (#225).
+- Dashboard on a touch screen: a resident's policy note, what **Warm** and **Evict** do, why a busy resident's
+  button is off, and what the services **Queue** figures mean are printed where only a hover tooltip had them (#148).
+- Dashboard on a touch screen: the header chips, a granted lease's reason and admissible-at-grant, a resident's tenant
+  note, the crowded-out explanation and the **Approve**, **Forget** and container-count tooltips are printed too (#217).
+- Dashboard: a loaded resident reads busy or idle instead of `gpu`; services and hosts added on the Manage tab are
+  labelled "added here" instead of "config"; an unreachable host no longer claims nothing is loaded.
+- Dashboard on a phone: the Manage lists name their columns, the header scrolls away instead of covering the page,
+  and **Copy** no longer sits on top of a long line. Empty tables, the pairing form and the token dialog say or
+  style what was missing.
+- Dashboard on a phone: cards hold two columns of values and leave out empty ones, and on a touch screen a button's
+  explanation is printed once per table instead of on every row (#222).
+
+### Changed
+
+- The deploy scripts moved from `.octopus/scripts/` to [scripts/deploy/](scripts/deploy/): they need no Octopus. Change
+  any path of your own that names the old place.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

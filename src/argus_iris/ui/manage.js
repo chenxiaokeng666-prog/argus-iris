@@ -22,7 +22,7 @@ function el(tag, props = {}, ...kids) {
 
 const OPERATOR = { kind: "operator" };
 // What to probe for each adapter: the route its adapter reads first, so a pass means iris can read it too.
-const PROBE_PATH = { ollama: "/api/tags", comfyui: "/system_stats" };
+const PROBE_PATH = { ollama: "/api/tags", comfyui: "/system_stats", "llama-cpp": "/props", vllm: "/v1/models", sglang: "/v1/models" };
 const STEP = { parse: "Address", resolve: "Name", connect: "Connection", http: "HTTP" };
 // Fields a service row carries that are the broker's, not the operator's: never sent back.
 const DERIVED = ["id", "origin", "admin_token", "managed", "lapsed", "token_env"];
@@ -55,8 +55,10 @@ function acceptPastedUrl(form, pathField) {
       if (u.scheme === "http" || u.scheme === "https") form.elements.scheme.value = u.scheme;
       host.value = u.host;
       if (u.port) form.elements.port.value = u.port;
-      if (pathField && u.path && u.path !== "/") form.elements[pathField].value = u.path;
-      form.dataset.base = pathField ? "" : basePath(u); // a pasted URL replaces the path an edited entry had
+      // A pasted path fills the path field, and is also the base: which one it is depends on the adapter picked.
+      form.dataset.pathPasted = pathField && u.path && u.path !== "/" ? "1" : "";
+      if (form.dataset.pathPasted) form.elements[pathField].value = u.path;
+      form.dataset.base = basePath(u); // a pasted URL replaces the path an edited entry had
       host.dispatchEvent(new Event("input", { bubbles: true }));
     } catch { /* not a URL after all: native validation says so */ }
   });
@@ -174,7 +176,15 @@ const svcForm = $("#service-form");
 const svcPathed = () => !PROBE_PATH[svcForm.elements.adapter.value]; // argus-http and external name their health path
 function svcBaseUrl() {
   const f = svcForm.elements;
-  return joinUrl(f.scheme.value, f.host.value, f.port.value, svcForm.dataset.base ?? "");
+  let base = svcForm.dataset.base ?? "";
+  // With a health path field, a pasted path went there. With a fixed probe path it is a proxy's prefix, less the probe
+  // path itself when that was pasted too.
+  if (svcPathed() && svcForm.dataset.pathPasted) base = "";
+  const fixed = PROBE_PATH[f.adapter.value];
+  if (fixed && base.endsWith(fixed)) base = base.slice(0, -fixed.length);
+  // The OpenAI base URL these servers print ends in /v1, which is no proxy prefix: their routes are under the root.
+  if (fixed && f.adapter.value !== "comfyui" && svcForm.dataset.pathPasted) base = base.replace(/\/v1$/, "");
+  return joinUrl(f.scheme.value, f.host.value, f.port.value, base);
 }
 function svcProbeUrl() {
   const path = svcPathed() ? (svcForm.elements.health_path.value || "/health") : PROBE_PATH[svcForm.elements.adapter.value];
@@ -192,6 +202,7 @@ function openService(row = null) {
   svcForm.reset();
   svcForm.dataset.editing = row ? row.id : "";
   svcForm.dataset.base = "";
+  svcForm.dataset.pathPasted = "";
   $("#service-title").textContent = row ? `Edit ${row.id}` : "Add a service";
   const f = svcForm.elements;
   f.id.readOnly = Boolean(row);
@@ -339,6 +350,15 @@ async function remove(path, what, body) {
 const noRows = (cols, text) => [el("tr", {}, el("td", { colSpan: cols, class: "none", text }))];
 const actions = (...btns) => el("td", { class: "manage-actions" }, ...btns);
 const small = (text, onclick, extra = "") => el("button", { type: "button", class: `btn ghost small ${extra}`, text, onclick });
+// A narrow table stacks into cards, and app.css prints each cell's column name from data-label.
+function labelCells(table) {
+  const heads = [...table.tHead.rows[0].cells].map((th) => th.textContent.trim());
+  for (const row of table.tBodies[0].rows) {
+    [...row.cells].forEach((td, i) => {
+      if (td.localName === "td" && td.colSpan === 1 && heads[i] !== "Actions") td.dataset.label = heads[i];
+    });
+  }
+}
 function render() {
   const d = view.data;
   const svcRows = d.services.map((s) => el("tr", {},
@@ -359,6 +379,7 @@ function render() {
       small("Remove", () => remove(`operator/nodes/${encodeURIComponent(n.name)}`, n.name,
         `iris stops polling ${n.name}'s agent. Remove its services first.`), "danger-text"))));
   $("#manage-nodes").replaceChildren(...(nodeRows.length ? nodeRows : noRows(4, "None added here yet.")));
+  for (const id of ["#manage-services", "#manage-nodes"]) labelCells($(id).closest("table"));
   const file = d.config_file;
   $("#manage-file").textContent = file.nodes.length || file.services.length
     ? `In iris.yaml, so not editable here: ${[...file.nodes.map((n) => `host ${n}`), ...file.services.map((s) => `service ${s}`)].join(", ")}.`
@@ -380,7 +401,7 @@ async function load() {
       if (!r.ok) { show("manage-body"); return status(r.error, false); }
       view.data = r.json;
       // A service goes on any node iris knows, wherever it came from.
-      const reg = await fetch(api("registry")).then((x) => x.json()).catch(() => null);
+      const reg = await authedFetch(api("registry"), {}, OPERATOR).then((x) => (x?.ok ? x.json() : null)).catch(() => null);
       view.nodes = reg?.nodes?.map((n) => n.name) ?? [];
       show("manage-body");
       render();

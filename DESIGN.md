@@ -9,7 +9,7 @@ Written before the code (2026-11-15) and kept up to date since. What is built, a
 | Residency: idle-kill, pins and restore, restarts, schedule windows | Built, report-only per rule until `enforce: true` |
 | Stall watchdog, crowded-out reporting | Built |
 | Self-registration and service directory | Built |
-| Yield requests | Built for stalled leases; preemption by priority is planned |
+| Yield requests | Built: stalled leases, and preemption by priority behind `preempt_by_priority` (report-only by default) |
 | SQLite history and `/stats`, learned p95 footprints, affinity by checkpoint and LoRA | Planned |
 
 ## Problem
@@ -68,7 +68,7 @@ scheduler and uses `croniter` for windows. No Redis.
  ┌──────────────────────────── argus-iris broker (:8120) ─────────────────────────┐
  │ registry (tenant manifests)   scheduler (classes, aging, affinity, backfill)    │
  │ ledger per node               policy (windows, keepalive, idle-kill)            │
- │ adapters: comfyui · ollama · argus-http · external                              │
+ │ adapters: comfyui · ollama · llama-cpp · vllm · sglang · argus-http · external                  │
  │ history: SQLite (WAL) on a volume (planned)                                     │
  └──────────────┬──────────────────────────┬──────────────────────────┬────────────┘
                 │ GET /snapshot            │                          │
@@ -80,12 +80,12 @@ scheduler and uses `croniter` for windows. No Redis.
 ### Broker
 
 One instance, on one host. Holds the authoritative state in memory (appending lease and job events to SQLite is
-planned). After a restart, clients re-attach on their next heartbeat (the heartbeat carries the lease's
-fields), so no external queue store is needed.
+planned). After a restart, a client whose heartbeat gets `404` re-attaches with `POST /leases` and `resume=<id>` (the
+heartbeat carries only `peak_vram_mb`, not the lease's fields), so no external queue store is needed.
 
 **Restart grace.** For one heartbeat interval after start-up iris does not know which leases are still running, so it
 admits only against NVML free memory (no ledger credit) until the interval has passed. Queued requests are lost on a
-restart; the client re-POSTs with the same idempotency key.
+restart; the client re-POSTs with the same `request_id`.
 
 **Fail-open is accepted.** When iris is down or unreachable, callers run uncoordinated: the cortex client falls back to
 its local coordinator, which for a remote target like ComfyUI gates nothing. darkroom then behaves as it did before
@@ -111,7 +111,11 @@ Runs on every GPU host, in the same package behind an `[agent]` extra. It reads:
   - actions apply only to containers on the agent's own allowlist (`IRIS_AGENT_CONTAINERS`); a manifest POSTed to the
     broker can never widen it;
   - broker→agent calls carry a token separate from the callers' token;
-  - reads (`/snapshot`, `/metrics`, `/health`) need no token, so Prometheus can scrape them.
+  - publish the agent port on the monitoring network, or behind a loopback proxy. Not on the open LAN: reaching
+    it is host access, and the agent is root-equivalent through the Docker socket;
+  - Prometheus scrapes `/metrics` and `/health` only (the metric series). Those need no token. `/snapshot` is not a
+    scrape target. Its container inventory and published ports stay behind the broker→agent token (the read token
+    derived from `IRIS_AGENT_TOKEN`, or that token). With no token set, those fields are omitted.
 
 Units: every memory figure on the wire is MiB (NVML bytes / 2^20), named `*_mb` for continuity with existing code.
 
@@ -121,6 +125,8 @@ Units: every memory figure on the wire is MiB (NVML bytes / 2^20), named `*_mb` 
 |---|---|---|---|
 | comfyui | `/system_stats`, `/queue`, `/object_info` for loaded models | `POST /free {unload_models, free_memory}`; container `restart` when host RAM is high and the queue is empty | container `start`, then wait for `/system_stats` |
 | ollama | `/api/ps` (`size_vram`, `expires_at`) | `POST /api/generate {model, keep_alive: 0}` | `POST /api/generate {model, keep_alive: <window>}` |
+| llama-cpp | `/props`, `/models` (router), busy from `/metrics`, else `/slots` | router: `POST /models/unload`; one model: none, or container `stop` with `evict_by: stop` | first request; container `start` |
+| vllm, sglang | `/v1/models`, busy from `/metrics` (vllm) or `/v1/loads` (sglang) | none (their release routes leave them unable to serve until woken): container `stop` with `evict_by: stop` | container `start` |
 | argus-http | `/health` (`vram_status`) | `POST /admin/unload` (lens has it; others add it) | first request, or `POST /admin/wake` |
 | external | `health_path` up/down; VRAM and idle from the node agent | none, or container `stop` with `evict_by: stop` (opt-in per service, and for admission an enforced policy rule) | container `start`; admission's stops are started again once no lease is active on the node (#29) |
 
@@ -188,15 +194,30 @@ Within a class, the score is a wait bonus so nothing starves, plus an affinity b
 checkpoint or LoRA is already loaded on the node. A lower job may **backfill** only if it fits beside the reservation
 held for the head of the queue.
 
+Waiting raises a lease one class per 300 s. With preemption by priority on, it raises none past `batch`, so a waiting
+`batch` or `background` lease never ties or passes a fresh `interactive` one; a `background` lease aged to `batch`
+still goes after a `batch` one.
+
 **Preemption is cooperative.** A CUDA kernel cannot be stopped safely, so the heartbeat response carries
 `yield_requested: true` and the client releases at its next safe point: between atlas tiles, proof seeds, lens batches. A client
 that ignores it is not killed, but from the first `yield_requested` iris stops extending the lease: it ends at
-`yield_grace` (default 120 s) even if heartbeats keep arriving, and the memory is treated as free once NVML confirms it.
+`yield_grace_s` (default 120 s) even if heartbeats keep arriving, and the memory is treated as free once NVML confirms
+it.
+
+Who is asked (ADR-0022): when a queued request neither fits nor has an eviction plan, the preemptible leases of a lower
+class on one node, lowest class first, then the youngest grant, and only as many as free enough by their declared
+footprints, counting what could be evicted once they are gone (shown as "yield + evict"). Where that would not free
+enough, nobody is asked; `realtime` and non-preemptible leases never are. The ask is withdrawn when the waiting request
+goes away or an eviction alone will make room for it; a grace already running carries over to another request that
+takes over the ask at once. It acts only with `admission: enforce` and `preempt_by_priority: true`; otherwise iris logs
+whom it would ask.
 
 **Liveness.**
 
-- A retried `POST /leases` must not create a second lease. This needs a client-generated request id on
-  `LeaseRequest`, which has been asked of cortex.
+- A retried `POST /leases` must not create a second lease. `LeaseRequest.request_id` carries a client-generated id,
+  and the broker answers a repeated `(tenant, request_id)` with the lease it already made. It remembers this in memory,
+  so not across a restart. A client that gives up and falls back to its local lease leaves any grant iris made to be
+  reclaimed for want of a first heartbeat (below).
 - A queued request stays queued only while its client is polling it (`GET /leases/{id}?wait_s=`). One with no poll for
   about 2 × `wait_s` is dropped, not granted.
 - A grant that receives no first heartbeat within 30 s is reclaimed.
@@ -276,7 +297,8 @@ manifest to iris on startup; iris also accepts manifests from its config directo
 
 **Self-registration** (2026-11-23). Adding or removing a GPU service needs only the broker URL and token on the
 service. A registered manifest's residents become services without an `iris.yaml` entry: the agents report every
-container on their hosts (`inventory` in the snapshot, with compose labels and published ports), and a resident lands on
+container on their hosts (`inventory` in the snapshot, with compose labels and published ports; the broker reads that
+with the broker→agent token, and it is not on an open `/snapshot`), and a resident lands on
 the node whose agent has its container, at that node's host and the container's published port (`port` disambiguates).
 The caller's host is never trusted, so a registration cannot point the broker, or a token, anywhere but a node. The
 admin token for `admin_auth` routes comes with the registration (`X-Argus-Admin-Token`) and goes only to that tenant's
@@ -348,7 +370,10 @@ broker they are refused with 403 (ADR-0013).
 How the client reacts to errors constrains the status codes: a 5xx, a transport error or a `404` on `POST /leases`
 makes it fall back to its local lease; any other 4xx raises in the caller. So "busy" is always `queued`, never a 4xx.
 `LeaseRequest.priority` and `.preemptible` are `None` unless the caller set them; iris fills them from the manifest's
-kind, else `interactive` and not preemptible.
+kind, else `interactive` and not preemptible. For a tenant with a manifest, the kind's class (`interactive` for a kind
+it does not declare) is a ceiling: a higher class asked for is clamped down to it, so only a kind that declares
+`realtime` gets it, and a preemptible kind stays preemptible whatever the caller sends. An open policy window still
+sets the class.
 
 ## Client: argus-cortex
 

@@ -12,6 +12,7 @@ from argus_cortex.service import ServiceHealth
 from fastapi.testclient import TestClient
 
 import argus_iris
+from argus_iris import agent_read
 from argus_iris.agent.app import Agent, AgentSettings, create_app
 from argus_iris.agent.docker import DockerClient, DockerError
 from argus_iris.agent.nvml import RawProcess, Sample
@@ -189,7 +190,7 @@ async def test_act_refuses_a_container_off_the_allowlist_whoever_calls_it(host) 
 
 
 def test_snapshot_health_and_metrics(host) -> None:
-    agent = make_agent(host, FakeDocker())
+    agent = make_agent(host, FakeDocker(), token=None)
     with TestClient(create_app(agent=agent, poll=False)) as client:
         assert client.get("/snapshot").status_code == 503
         early = client.get("/health")  # no sample yet: degraded as before, and a 200 (never "starting")
@@ -370,3 +371,54 @@ def test_a_failing_announce_is_retried_and_never_breaks_shutdown(host, monkeypat
     with TestClient(create_app(agent=agent)):
         assert again.wait(5)
     assert closed == [True]
+
+
+def test_snapshot_inventory_and_ports_stay_behind_the_broker_token(host) -> None:
+    """An open /snapshot must not be a map of the host: inventory and published ports need the broker→agent token.
+
+    With no token configured there is nothing to present, so those fields are omitted. /metrics stays open and
+    carries series only, not the snapshot's inventory.
+    """
+    agent = make_agent(host, FakeDocker(), token=None)
+    with TestClient(create_app(agent=agent, poll=False)) as client:
+        client.portal.call(agent.poll_once)
+        open_snap = client.get("/snapshot")
+        assert open_snap.status_code == 200
+        body = open_snap.json()
+        assert body.get("inventory") is None
+        assert "8188" not in open_snap.text  # the published port
+        assert "argus.peer" not in open_snap.text  # compose / argus labels
+        assert body["processes"] and body["host"]["available_mb"]  # accounting, not the service map
+        # A bearer that is not the broker→agent token does not unlock the map either.
+        posed = client.get("/snapshot", headers={"Authorization": "Bearer not-the-agent-token"})
+        assert posed.status_code == 200 and posed.json().get("inventory") is None
+        metrics = client.get("/metrics")
+        assert metrics.status_code == 200
+        assert "iris_agent_gpu_vram_free_mb" in metrics.text
+        assert "8188" not in metrics.text and "argus.peer" not in metrics.text
+
+    agent = make_agent(host, FakeDocker())
+    with TestClient(create_app(agent=agent, poll=False)) as client:
+        client.portal.call(agent.poll_once)
+        assert client.get("/snapshot").status_code == 401
+        read = {"Authorization": f"Bearer {agent_read.read_token(TOKEN)}"}
+        allowed = client.get("/snapshot", headers=read)
+        assert allowed.status_code == 200
+        inventory = allowed.json()["inventory"]
+        assert inventory and any(port.get("public") == 8188 for entry in inventory for port in entry["ports"])
+        # The in-memory sample is not stripped: a later authorized read still has the map.
+        again = client.get("/snapshot", headers={"Authorization": f"Bearer {TOKEN}"})
+        assert again.json()["inventory"]
+
+
+def test_snapshot_needs_the_read_token_once_the_agent_has_a_token(host) -> None:
+    agent = make_agent(host, FakeDocker())
+    with TestClient(create_app(agent=agent, poll=False)) as client:
+        client.portal.call(agent.poll_once)
+        assert client.get("/snapshot").status_code == 401
+        assert client.get("/snapshot", headers={"Authorization": "Bearer nope"}).status_code == 401
+        read = {"Authorization": f"Bearer {agent_read.read_token(TOKEN)}"}
+        assert client.get("/snapshot", headers=read).status_code == 200
+        assert client.get("/snapshot", headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 200
+        # The read token reads, and does nothing else.
+        assert client.post("/containers/imagegen_comfyui/stop", headers=read).status_code == 401

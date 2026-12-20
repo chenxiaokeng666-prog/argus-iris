@@ -266,6 +266,14 @@ def api(monkeypatch, tmp_path: Path):
         yield client, broker
 
 
+def approve_all(client, tenant: str) -> None:
+    """The operator approves every service *tenant* has, as the dashboard's button does."""
+    row = next(t for t in client.get("/registry", headers=OPERATOR).json()["tenants"] if t["tenant"] == tenant)
+    ids = [p["approval"] for p in row["placements"] if p.get("approval")]
+    r = client.post(f"/operator/tenants/{tenant}/approve", json={"approvals": ids}, headers=OPERATOR)
+    assert r.status_code == 200, r.text
+
+
 async def test_register_then_poll_reads_the_new_service(api) -> None:
     client, broker = api
     auth = {"Authorization": f"Bearer {CALLER}"}
@@ -278,21 +286,25 @@ async def test_register_then_poll_reads_the_new_service(api) -> None:
     assert list(broker.registry.tenants["argus-echo"].instances) == [""]  # a malformed id is ignored, not trusted
 
     await broker.poll_once()
+    approve_all(client, "argus-echo")
+    await broker.poll_once()
     services = {s["id"]: s for s in client.get("/services").json()}
     assert services["echo-xtts"]["origin"] == "config"
     xtts = services["xtts"]
     assert xtts["origin"] == "tenant" and xtts["node"] == "rtx4060" and xtts["managed"] is True
-    assert xtts["admin_token"] is True and "token" not in str(client.get("/registry").json()).replace("admin_token", "")
+    assert xtts["admin_token"] is True and "token" not in str(client.get("/registry", headers=OPERATOR).json()).replace(
+        "admin_token", ""
+    )
     rtx4060 = next(n for n in client.get("/nodes").json() if n["name"] == "rtx4060")
     assert any(s["id"] == "xtts" and s["up"] for s in rtx4060["services"])
     # /config stays the file as loaded.
-    assert [s["id"] for s in client.get("/config").json()["services"]] == ["echo-xtts"]
+    assert [s["id"] for s in client.get("/config", headers=OPERATOR).json()["services"]] == ["echo-xtts"]
 
     # A client's sign-off (every shutdown) only lapses it: the container is still there, so the service stays.
     r = client.delete("/tenants/argus-echo", headers=auth)
     assert r.status_code == 200 and r.json()["lapsed"]
     assert "xtts" in {s["id"] for s in client.get("/services").json()}
-    assert client.get("/registry").json()["tenants"][0]["lapsed"]
+    assert client.get("/registry", headers=OPERATOR).json()["tenants"][0]["lapsed"]
     # The dashboard's Forget purges it.
     assert client.delete("/tenants/argus-echo?purge=true", headers=auth).json()["forgotten"]
     assert "xtts" not in {s["id"] for s in client.get("/services").json()}
@@ -308,7 +320,7 @@ def test_nodes_announce_with_the_agent_token(api) -> None:
     r = client.post("/nodes", json=body, headers={"Authorization": f"Bearer {AGENT}"})
     assert r.status_code == 200 and r.json()["status"] == "added"
     assert "gtx1070" in broker.nodes and "gtx1070" in broker.config.nodes
-    origins = {n["name"]: n["origin"] for n in client.get("/registry").json()["nodes"]}
+    origins = {n["name"]: n["origin"] for n in client.get("/registry", headers=OPERATOR).json()["nodes"]}
     assert origins == {"rtx3090": "config", "rtx4060": "config", "gtx1070": "agent"}
     # No agent_url: the address the announcement came from.
     r = client.post("/nodes", json={"name": "spare", "port": 9111}, headers={"Authorization": f"Bearer {AGENT}"})
@@ -750,7 +762,7 @@ def test_only_the_operator_token_approves_a_node(api, monkeypatch) -> None:
     assert client.post(url, json=body, headers=OPERATOR).json()["changed"] is True
     assert xtts.headers() == {"Authorization": "Bearer echo-admin"}  # at once, not at the next poll
     assert client.post(url, json=body, headers=OPERATOR).json()["changed"] is False
-    assert {n["name"]: n["approved"] for n in client.get("/registry").json()["nodes"]}["gtx1070"]
+    assert {n["name"]: n["approved"] for n in client.get("/registry", headers=OPERATOR).json()["nodes"]}["gtx1070"]
     monkeypatch.delenv("IRIS_OPERATOR_TOKEN")
     assert client.post(url, json=body, headers=OPERATOR).status_code == 403
 
@@ -782,7 +794,10 @@ def test_a_lapsed_node_at_another_url_is_a_409_and_shows_on_the_registry(api) ->
     broker.registry.clock = lambda: start
     body = {"name": "gtx1070", "agent_url": "http://192.0.2.12:9110"}
     assert client.post("/nodes", json=body, headers=agent).json()["status"] == "added"
-    assert next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")["refused"] is None
+    assert (
+        next(n for n in client.get("/registry", headers=OPERATOR).json()["nodes"] if n["name"] == "gtx1070")["refused"]
+        is None
+    )
 
     later = start + timedelta(seconds=broker.config.registration_ttl_s + 1)
     broker.registry.clock = lambda: later
@@ -791,14 +806,14 @@ def test_a_lapsed_node_at_another_url_is_a_409_and_shows_on_the_registry(api) ->
         r = client.post("/nodes", json=moved, headers=agent)
         assert r.status_code == 409 and "DELETE /nodes/gtx1070" in r.json()["detail"]
     assert broker.config.nodes["gtx1070"].agent_url == "http://192.0.2.12:9110"
-    node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
+    node = next(n for n in client.get("/registry", headers=OPERATOR).json()["nodes"] if n["name"] == "gtx1070")
     assert node["lapsed"] and node["agent_url"] == "http://192.0.2.12:9110"
     assert node["refused"]["agent_url"] == "http://198.51.100.7:9110" and node["refused"]["count"] == 2
     assert datetime.fromisoformat(node["refused"]["at"]) == later
 
     assert client.delete("/nodes/gtx1070", headers=OPERATOR).status_code == 200
     assert client.post("/nodes", json=moved, headers=agent).json()["status"] == "added"
-    node = next(n for n in client.get("/registry").json()["nodes"] if n["name"] == "gtx1070")
+    node = next(n for n in client.get("/registry", headers=OPERATOR).json()["nodes"] if n["name"] == "gtx1070")
     assert node["refused"] is None and not node["lapsed"]
 
 
@@ -858,6 +873,25 @@ async def test_a_forgotten_nodes_residents_leave_no_ledger_behind() -> None:
     assert broker.residuals == {"rtx3090/echo-xtts": 200}
     assert broker._over_warm == {"rtx3090/echo-xtts"}
     assert broker.stopped == {"echo-xtts": "L2"}  # the other node's service keeps its rewarm
+
+    # Announced again under the forgotten name before the next reconcile, with a resident of its own: the new host
+    # inherits none of the old ledger, and residency has no stop of its own to rewarm.
+    broker.registry.announce("gtx1070", "http://192.0.2.12:9110")
+    broker.registry.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    broker.reconcile()
+    broker.peaks |= {"gtx1070/xtts": 7000}
+    broker.residuals |= {"gtx1070/ollama/qwen3:8b": 300}
+    broker._over_warm |= {"gtx1070/xtts"}
+    broker.stopped |= {"xtts": "L3"}
+    broker.registry.forget_node("gtx1070")
+    broker.registry.announce("gtx1070", "http://192.0.2.12:9110")
+    broker.registry.observe("gtx1070", [entry("argus-echo-xtts", (8141, 8141))])
+    broker.reconcile()
+    assert any(s.id == "xtts" and s.node == "gtx1070" for s in broker.config.services)
+    assert broker.peaks == {"rtx3090/echo-xtts": 2000}
+    assert broker.residuals == {"rtx3090/echo-xtts": 200}
+    assert broker._over_warm == {"rtx3090/echo-xtts"}
+    assert broker.stopped == {"echo-xtts": "L2"}
 
 
 async def test_refreshing_a_forgotten_node_is_a_clean_not_found() -> None:

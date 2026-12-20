@@ -18,6 +18,7 @@ import httpx
 import structlog
 from argus_cortex import utc_now
 
+from argus_iris import agent_read
 from argus_iris.broker.adapters import ServiceReading, build_adapter
 from argus_iris.broker.config import BrokerConfig, NodeConfig, ServiceConfig, report_only
 from argus_iris.broker.directory import Directory, own_container_id
@@ -25,6 +26,7 @@ from argus_iris.broker.leases import LeaseBook, LeaseRecord
 from argus_iris.broker.policy import Policy, unenforce
 from argus_iris.broker.registry import Registry
 from argus_iris.broker.residency import Residency
+from argus_iris.broker.resident_facts import no_unload
 from argus_iris.models import (
     GpuProcess,
     NodeLedger,
@@ -306,9 +308,27 @@ class Broker:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _fetch_snapshot(self, cfg: NodeConfig) -> tuple[NodeSnapshot | None, str | None]:
+    def _read_headers(self, name: str) -> dict[str, str]:
+        """The read token for node *name*'s agent (ADR-0024), sent only where the agent token may go (ADR-0015)."""
+        if not self.registry.agent_token_allowed(name):
+            return {}
+        token = os.environ.get(agent_read.READ_TOKEN_ENV, "").strip()
+        if not token and (agent_token := os.environ.get(self.config.agent_token_env, "")):
+            token = agent_read.read_token(agent_token)
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+    async def _fetch_snapshot(self, name: str, cfg: NodeConfig) -> tuple[NodeSnapshot | None, str | None]:
         try:
-            resp = await self._client.get(f"{cfg.agent_url}/snapshot")
+            headers = self._read_headers(name)
+            resp = await self._client.get(f"{cfg.agent_url}/snapshot", headers=headers)
+            if resp.status_code == 401:
+                how = (
+                    f"the broker's {self.config.agent_token_env} is not this agent's"
+                    if headers
+                    else f"the broker sends it none: set {self.config.agent_token_env} on the broker, and for a node "
+                    "added from Manage set IRIS_BROKER_URL on the agent so it announces itself"
+                )
+                return None, f"the agent wants a token (401): {how}"
             resp.raise_for_status()
             return NodeSnapshot.model_validate(resp.json()), None
         except Exception as exc:  # noqa: BLE001 - HTTP, JSON and validation failures all mean "agent unusable"
@@ -323,10 +343,11 @@ class Broker:
     async def _poll_node(self, name: str, cfg: NodeConfig) -> NodeState:
         services = self.config.services_on(name)
         snap_result, *readings = await asyncio.gather(
-            self._fetch_snapshot(cfg), *(self._adapters[s.id].read(self._client) for s in services)
+            self._fetch_snapshot(name, cfg), *(self._adapters[s.id].read(self._client) for s in services)
         )
         snapshot, error = snap_result
-        if snapshot is not None and name in self.config.nodes:  # it may have been forgotten during the await
+        # It may have been forgotten or moved during the await: an old host's containers must not place services.
+        if snapshot is not None and self._still_at(name, cfg.agent_url):
             self._last_seen[name] = utc_now()
             self.registry.observe(name, snapshot.inventory)
         return compose_node(
@@ -338,11 +359,15 @@ class Broker:
             last_seen=self._last_seen.get(name),
         )
 
+    def _still_at(self, name: str, agent_url: str) -> bool:
+        cfg = self.config.nodes.get(name)
+        return cfg is not None and cfg.agent_url == agent_url
+
     def _apply(self, name: str, state: NodeState, seq: int | None = None) -> bool:
         """Take *state* as the node's current state; False when it was not taken. *seq* is the poll's number
         (_read_node): a poll that started before the one already applied is stale and dropped."""
-        if name not in self.config.nodes:
-            return False  # forgotten while this poll was in flight: do not bring it back
+        if not self._still_at(name, state.agent_url):
+            return False  # forgotten or moved while this poll was in flight: do not bring it back
         if seq is not None:
             if seq < self._applied_seq.get(name, 0):
                 log.debug("stale_poll_dropped", node=name, poll=seq, applied=self._applied_seq[name])
@@ -400,7 +425,7 @@ class Broker:
                 pinned.add(r.id)
             elif not (
                 (r.source == ResidentSource.PROCESS and r.tenant is None)
-                or (r.source == ResidentSource.EXTERNAL and r.service not in stoppable)
+                or (no_unload(r) and r.service not in stoppable)
                 or r.detail.get("model_state") in ("unloaded", "cpu", "error")
                 or self.residency.evicted(r)
             ):
@@ -419,6 +444,8 @@ class Broker:
         if not state.reachable:
             return  # no ledger this poll: keep the last verdict rather than flap
         held, pinned = self._held_on(state)
+        pending = {s.id for s in self.config.services_on(name) if s.pending}
+        held |= {r.id: r for r in state.residents if r.service in pending}  # admission cannot free these either
         crowded = room_for_services(
             state, self.config.nodes[name], self.config.services_on(name), held, self.peaks, pinned
         )
@@ -476,29 +503,33 @@ class Broker:
         moved = {
             n for n, cfg in self.config.nodes.items() if n in self.nodes and self.nodes[n].agent_url != cfg.agent_url
         }
-        for name in [*(set(self.nodes) - set(self.config.nodes)), *moved]:
-            del self.nodes[name]
+        # A forgotten node may be announced again before this reconcile: it is in the registry's list, not in the gap.
+        forgotten, self.registry.forgotten = self.registry.forgotten, {}
+        for name in {*(set(self.nodes) - set(self.config.nodes)), *moved, *forgotten}:
+            self.nodes.pop(name, None)
             self._fingerprints.pop(name, None)
             self._crowded.pop(name, None)
             self._last_seen.pop(name, None)
-            self._applied_seq.pop(name, None)
-            self._forget_residents(name)
+            self._applied_seq[name] = self._poll_seq + 1  # a poll already in flight read the old host: drop it
+            self._forget_residents(name, forgotten.get(name, set()))
         for name, cfg in self.config.nodes.items():
             if name not in self.nodes:
                 self.nodes[name] = NodeState(name=name, agent_url=cfg.agent_url, reachable=False)
         return changed
 
-    def _forget_residents(self, node: str) -> None:
+    def _forget_residents(self, node: str, gone: set[str] = frozenset()) -> None:
         """Drop what was learnt about a forgotten node's residents. A host announced again under that name may be
         another machine, with other cards and services: its peaks must not judge room, nor an old warning stay
-        silenced, nor a stop it never made be undone by residency."""
+        silenced, nor a stop it never made be undone by residency. ``gone`` is the forgotten node's service ids, which
+        may already be back in the config if it was announced again before this reconcile."""
         prefix = f"{node}/"
         for ledger in (self.peaks, self.residuals):
             for rid in [rid for rid in ledger if rid.startswith(prefix)]:
                 del ledger[rid]
         self._over_warm = {rid for rid in self._over_warm if not rid.startswith(prefix)}
         services = {s.id for s in self.config.services}
-        for service_id in [sid for sid in self.stopped if sid not in services]:
+        here = {s.id for s in self.config.services_on(node)}  # a moved node's services are still configured
+        for service_id in [sid for sid in self.stopped if sid in gone or sid in here or sid not in services]:
             del self.stopped[service_id]
 
     async def refresh(self, name: str) -> NodeState:

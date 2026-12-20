@@ -43,27 +43,27 @@ rest:
     sensor:
       - name: "GPU gpu0 VRAM used"
         unique_id: iris_gpu0_vram_used
-        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu.used_mb }}"
-        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu is not none }}"
+        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).gpu.used_mb }}"
+        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).get('gpu') is not none }}"
         unit_of_measurement: MiB
         device_class: data_size
         state_class: measurement
       - name: "GPU gpu0 VRAM free"
         unique_id: iris_gpu0_vram_free
-        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu.free_mb }}"
-        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).gpu is not none }}"
+        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).gpu.free_mb }}"
+        availability: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).get('gpu') is not none }}"
         unit_of_measurement: MiB
         device_class: data_size
         state_class: measurement
       - name: "GPU gpu0 loaded"
         unique_id: iris_gpu0_loaded
         value_template: >-
-          {{ (value_json | selectattr('name', 'eq', 'gpu0') | first).residents
+          {{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).residents
              | map(attribute='id') | join(', ') or 'nothing' }}
     binary_sensor:
       - name: "GPU gpu0 agent"
         unique_id: iris_gpu0_agent
-        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first).reachable }}"
+        value_template: "{{ (value_json | selectattr('name', 'eq', 'gpu0') | first | default({})).reachable }}"
         device_class: connectivity
   - resource: http://BROKER:8120/queue
     scan_interval: 30
@@ -108,7 +108,9 @@ it ([operating.md "Tokens"](operating.md#tokens)). Put it in `secrets.yaml`, wit
 iris_bearer: "Bearer PASTE-THE-CALLER-TOKEN-HERE"
 ```
 
-Then in `configuration.yaml`:
+Then in `configuration.yaml`. These send the token to the broker's address. Keep `http://` only when nobody else can
+observe the link (the broker on the same machine, or a private network you control). Otherwise put a TLS reverse proxy
+in front of the broker and use its `https://` URL.
 
 ```yaml
 rest_command:
@@ -175,6 +177,42 @@ Two things to know:
   broker must be served over HTTPS as well (behind the same reverse proxy, say).
 
 The dashboard's own warm and unload buttons ask for the caller token once per browser tab.
+
+## Home Assistant on its own network
+
+Many installs keep Home Assistant on an IoT VLAN or a separate subnet, with the GPU machines elsewhere. That works,
+but four things that are automatic on one flat LAN need a hand.
+
+**One broker per fleet.** Use the [Home Assistant add-on](https://github.com/smk762/argus-iris-homeassistant) *or* a
+broker you already run, never both over the same agents. Two brokers do not share leases: each admits work against the
+same VRAM without knowing what the other granted, and each may unload a model the other is counting on. If a broker
+already runs on the LAN, give the integration its URL and skip the add-on.
+
+**The connections each layout needs.** Allow only these, in the direction shown:
+
+| From | To | Port | When |
+|---|---|---|---|
+| Home Assistant | the broker | 8120, or 443 on a TLS proxy in front of it | always: the integration reads and acts over HTTP |
+| the broker | each agent | 9110 | always: the broker polls every agent |
+| each agent | the broker | 8120 | only for agents that announce themselves (`IRIS_BROKER_URL`, the **Connect** command) |
+| your browser | the broker, or its proxy | 8120 or 443 | only for the dashboard as a **Webpage** card |
+
+With a broker on the GPU side, Home Assistant needs one rule: to the broker's port. With the add-on, the broker sits on
+Home Assistant's network instead, so it needs a rule to port 9110 on every GPU machine, and announcing agents need one
+back to port 8120 on Home Assistant (opened under the add-on's **Network** settings). A firewall that lets the GPU
+network start connections into the IoT network but not the reverse, which is the usual IoT VLAN rule, makes the first
+layout the simpler one.
+
+**Prefer TLS across the boundary.** Reading needs no token, so a plain `http://BROKER:8120` rule is enough for sensors.
+The caller token, which warm and unload need, should cross the VLAN only inside TLS: point Home Assistant at a reverse
+proxy (`https://iris.example.lan`, say) and allow port 443 to the proxy instead of 8120 to the broker. The rule then
+reaches every site that proxy serves, not only iris; give the proxy a host of its own or an allowlist by source if
+that matters. Home Assistant must also resolve the name, so check it from Home Assistant's own shell
+(`nslookup iris.example.lan`) when your DNS answers differently per VLAN.
+
+**Discovery does not cross VLANs.** Zeroconf (`IRIS_ZEROCONF=1`) is multicast DNS, which a router does not forward
+between subnets unless it runs an mDNS repeater (sometimes called mDNS reflector or Bonjour gateway). Without one,
+Home Assistant never offers the broker by itself: add the integration and type the URL.
 
 ## How this was checked
 

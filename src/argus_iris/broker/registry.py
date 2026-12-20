@@ -40,6 +40,7 @@ residency share that list, and ``Broker.reconcile`` rebuilds the adapters. Every
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import hmac
 import json
 import os
@@ -154,6 +155,32 @@ class Placement:
     service: str | None = None  # the registered service id, when one was made
     covered_by: str | None = None  # a configured service that already reads this container
     reason: str | None = None  # why it is not a service (yet)
+    approval: str | None = None  # what an operator approves for this service: see approval_id
+    approved: bool | None = None
+    target: dict[str, Any] | None = None  # everything that id covers but the names: what the operator is shown
+
+
+@dataclass
+class Grandfathered:
+    """A registration saved before tenants needed approval (ADR-0025): the residents it had then are approved as they
+    are placed, until *until*, so an upgrade keeps it working."""
+
+    until: datetime
+    residents: list[str]  # each resident as saved, so a manifest that changes since gets nothing
+    node: str | None = None  # the manifest's node as saved: where a host process is
+    containers: list[str] = field(default_factory=list)  # the containers its processes had registered from
+    done: list[str] = field(default_factory=list)  # "resident@node" already approved: once each, so none can move
+
+    def covers(self, reg: Registration, resident: TenantResident, node: str, container_id: str | None) -> bool:
+        """This placement is one the saved registration had. A resident that names no container was found by the
+        registering process's container id, so only a saved id will do."""
+        if resident.model_dump_json() not in self.residents or reg.manifest.node != self.node:
+            return False
+        if f"{resident.name}@{node}" in self.done:
+            return False
+        if resident.container or container_id is None:
+            return True
+        return any(_same_id(container_id, saved) for saved in self.containers)
 
 
 @dataclass
@@ -168,6 +195,8 @@ class Registry:
     inventory: dict[str, list[ContainerEntry]] = field(default_factory=dict)  # node -> last inventory it reported
     services: list[RegisteredService] = field(default_factory=list)
     placements: list[Placement] = field(default_factory=list)
+    approvals: dict[str, set[str]] = field(default_factory=dict)  # tenant -> approval ids an operator allowed
+    grandfathered: dict[str, Grandfathered] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.file_services = list(self.config.services)  # the config file's, as loaded: GET /config shows these
@@ -178,6 +207,9 @@ class Registry:
         # these, the config file's and announced nodes are sent the agent token (ADR-0015: an entry must not send an
         # existing secret to a new host). Not saved: agents announce again within their renewal interval.
         self.verified_operator_nodes: set[str] = set()
+        # Nodes forgotten since the broker last reconciled: node -> the service ids it had. Not saved; the broker drops
+        # their ledger on its next reconcile, even when the name is announced again before that.
+        self.forgotten: dict[str, set[str]] = {}
         self._configured_fp: list[str] = []
         self._combine()
 
@@ -213,6 +245,9 @@ class Registry:
         if old is None or old.agent_url != node.agent_url:
             self.verified_operator_nodes.discard(name)
             self.refused.pop(name, None)
+            # The old host's containers say nothing about the new one: placing tenants' services from them would send
+            # their admin tokens to an address that has reported nothing.
+            self.inventory.pop(name, None)
         self.operator_nodes[name] = node
         self._combine()
         self.save()
@@ -308,6 +343,8 @@ class Registry:
             return False
         if purge:
             del self.tenants[tenant]
+            self.approvals.pop(tenant, None)
+            self.grandfathered.pop(tenant, None)
         else:
             gone = self.clock() - timedelta(seconds=self.config.registration_ttl_s + 1)
             if container_id:
@@ -336,6 +373,46 @@ class Registry:
         """An announced node whose agent has not renewed within registration_ttl_s. Configured nodes never lapse."""
         a = self.announced.get(name) if name not in self.configured_nodes else None
         return a is not None and self.clock() - a.seen_at > timedelta(seconds=self.config.registration_ttl_s)
+
+    def approve_tenant(self, tenant: str, approvals: list[str]) -> bool:
+        """An operator lets iris send requests to these of *tenant*'s services (ADR-0025). *approvals* are the ids they
+        saw: :class:`OperatorConflict` when one is no longer what the tenant has. KeyError for an unknown tenant.
+        True when something was newly approved."""
+        if tenant not in self.tenants:
+            raise KeyError(tenant)
+        current = {p.approval for p in self.placements if p.tenant == tenant and p.approval}
+        if gone := sorted(set(approvals) - current):
+            raise OperatorConflict(
+                f"tenant {tenant!r} no longer has {', '.join(gone)}: its registration changed, so look again"
+            )
+        held = self.approvals.setdefault(tenant, set())
+        new = set(approvals) - held
+        if not new:
+            return False
+        held |= new
+        log.info("tenant_approved", tenant=tenant, approvals=sorted(new))
+        self.save()
+        return True
+
+    def _approve_placed(self, services: list[RegisteredService], placements: list[Placement]) -> None:
+        """Set each service's ``approved``, and approve a grandfathered resident the first time it is placed."""
+        now, added = self.clock(), False
+        by_id = {p.service: p for p in placements if p.service}
+        for svc in services:
+            reg = self.tenants[svc.tenant]
+            resident = next(r for r in reg.manifest.residents if r.name == svc.resident)
+            p = by_id[svc.id]
+            p.target = approval_target(svc, resident)
+            p.approval = approval_id(svc.tenant, svc.resident, svc.node, p.target)
+            old = self.grandfathered.get(svc.tenant)
+            entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
+            if old and now < old.until and old.covers(reg, resident, svc.node, entry.id if entry else None):
+                self.approvals.setdefault(svc.tenant, set()).add(p.approval)
+                old.done.append(f"{resident.name}@{svc.node}")
+                added = True
+            svc.approved = p.approved = p.approval in self.approvals.get(svc.tenant, set())
+        if added:
+            self.save()
 
     # ── nodes ────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -415,6 +492,7 @@ class Registry:
         using = sorted(s.id for s in self.operator_services.values() if s.node == name)
         if using:
             raise OperatorConflict(f"node {name!r} still has operator services: {', '.join(using)}")
+        self.forgotten[name] = {s.id for s in self.config.services if s.node == name}
         del self.announced[name]
         self.config.nodes.pop(name, None)
         self.inventory.pop(name, None)
@@ -458,6 +536,7 @@ class Registry:
                         if svc is not None:
                             services.append(svc)
                             taken.add(svc.id)
+        self._approve_placed(services, placements)
         changed = _fingerprint(services) != _fingerprint(self.services)
         if not changed:
             services = self.services  # keep the objects the adapters already hold
@@ -530,6 +609,11 @@ class Registry:
                 out.append((p, None))
                 continue
             port, why = _port(r, entry)
+            paths = (r.health_path, r.unload_path, r.evict_path, r.warm_path, _scheme_path(r.base_url)[1])
+            if not all(x.isascii() and x.isprintable() and " " not in x for x in paths if x):
+                # An operator approves by reading these: invisible or right-to-left characters would disguise them, and
+                # spaces would let a path pass for the rest of the row.
+                port, why = None, "a path holds spaces or characters other than printable ASCII"
             if port is None:
                 p.reason = why
                 out.append((p, None))
@@ -695,6 +779,10 @@ class Registry:
                 t: {
                     "manifest": reg.manifest.model_dump(mode="json"),
                     "registered_at": reg.registered_at.isoformat(),
+                    "approvals": sorted(self.approvals.get(t, ())),
+                    "grandfathered": {**vars(g), "until": g.until.isoformat()}
+                    if (g := self.grandfathered.get(t))
+                    else None,
                     "instances": {
                         cid: {"token": i.token, "seen_at": i.seen_at.isoformat(), "shared": i.shared}
                         for cid, i in reg.instances.items()
@@ -730,6 +818,17 @@ class Registry:
         except OSError as exc:
             log.warning("registrations_not_saved", path=str(path), error=str(exc))
 
+    def _load_approvals(self, tenant: str, row: dict[str, Any]) -> None:
+        if "approvals" not in row:  # saved before approvals existed
+            until = self.clock() + timedelta(seconds=self.config.registration_ttl_s)
+            reg = self.tenants[tenant]
+            residents = [r.model_dump_json() for r in reg.manifest.residents]
+            self.grandfathered[tenant] = Grandfathered(until, residents, reg.manifest.node, reg.container_ids)
+            return
+        self.approvals[tenant] = {str(a) for a in row["approvals"] or []}
+        if old := row.get("grandfathered"):
+            self.grandfathered[tenant] = Grandfathered(**{**old, "until": datetime.fromisoformat(old["until"])})
+
     def load(self) -> None:
         path = self.path
         if path is None or not path.exists():
@@ -753,6 +852,7 @@ class Registry:
                     datetime.fromisoformat(row["registered_at"]),
                     instances,
                 )
+                self._load_approvals(t, row)
             except (KeyError, TypeError, ValueError, ValidationError) as exc:
                 log.warning("registration_skipped", tenant=t, error=str(exc)[:300])
         for n, row in (data.get("nodes") or {}).items():
@@ -796,6 +896,35 @@ class Registry:
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def approval_target(svc: RegisteredService, resident: TenantResident) -> dict[str, Any]:
+    """Where iris would send requests for this service, which ones, and whose leases it would take: what the operator
+    is shown and approves."""
+    # The names it answers, from the manifest (ADR-0026). Its id is left out: that is one of these, or is built from
+    # the approved names, and changes when another registration takes or frees a name.
+    claims = {svc.adapter, resident.name}
+    if resident.target != IN_PROCESS:
+        claims.add(target_service(resident.target))
+    return {
+        "lease_targets": sorted(claims),
+        "adapter": svc.adapter,
+        "base_url": svc.base_url,
+        "container": svc.container,
+        "health_path": svc.health_path,
+        "unload_path": svc.unload_path,
+        "evict_path": svc.evict_path,
+        "warm_path": svc.warm_path,
+        "admin_auth": resident.admin_auth,
+    }
+
+
+def approval_id(tenant: str, resident: str, node: str, target: dict[str, Any]) -> str:
+    """Any change to the target (another port, container, path or lease target) or to whose it is gives another id,
+    so it needs approving again. The digest is whole: whoever writes manifests picks every path, and could search for
+    a harmless one and a hostile one with the same shortened id."""
+    what = json.dumps([tenant, resident, node, target], sort_keys=True)
+    return hashlib.sha256(what.encode()).hexdigest()
 
 
 def _same_id(a: str, b: str) -> bool:

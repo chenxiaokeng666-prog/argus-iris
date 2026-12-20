@@ -9,6 +9,8 @@ import time
 
 import httpx
 import pytest
+from argus_cortex import utc_now
+from argus_cortex.gpu_wire import TenantManifest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -18,6 +20,7 @@ from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.probe import probe
 from argus_iris.broker.state import Broker
 from argus_iris.cli import app as cli
+from argus_iris.models import ContainerEntry, NodeSnapshot, PortMap
 from argus_iris.server.app import create_app
 
 OP = {"Authorization": "Bearer op-tok"}
@@ -80,9 +83,13 @@ def test_an_operator_adds_a_node_and_a_service_that_survive_a_restart(env):
     assert [s["id"] for s in view["services"]] == ["comfy-lab"] and [n["name"] for n in view["nodes"]] == ["lab"]
     assert (view["nodes"][0]["reserve_mb"], view["nodes"][0]["headroom_mb"]) == (1000, 512)  # the edit form keeps them
     assert view["config_file"] == {"nodes": ["gpu0"], "services": ["ollama"]}
-    for body in (client.get("/services").text, client.get("/operator", headers=OP).text, client.get("/config").text):
+    for body in (
+        client.get("/services").text,
+        client.get("/operator", headers=OP).text,
+        client.get("/config", headers=OP).text,
+    ):
         assert "svc-secret" not in body
-    shown = client.get("/config").json()  # the file as loaded, without what operators added
+    shown = client.get("/config", headers=CALLER).json()  # the file as loaded, without what operators added
     assert set(shown["nodes"]) == {"gpu0"} and [s["id"] for s in shown["services"]] == ["ollama"]
 
     again = make_broker()  # a restart reads them back, token included
@@ -317,8 +324,10 @@ async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_ann
     broker.registry.announce("lab", "http://10.6.6.7:9110")  # another address proves nothing
     with pytest.raises(ActionError):
         await container_action(broker, svc, "start")
+    assert sent == []
     broker.registry.announce("lab", "http://10.6.6.6:9110")  # an agent with the token, at the node's own URL
     await container_action(broker, svc, "start")
+    assert len(sent) == 1 and sent[0].url.host == "10.6.6.6"
     assert sent[0].headers["Authorization"] == "Bearer agent-secret"
 
     broker.registry.put_operator_node(
@@ -326,6 +335,7 @@ async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_ann
     )  # moved: it has to prove itself again
     with pytest.raises(ActionError):
         await container_action(broker, svc, "start")
+    assert len(sent) == 1
 
 
 def operator_service(service_id: str):
@@ -376,14 +386,15 @@ class _Chunks(httpx.AsyncByteStream):
 
 
 class _CountingTransport(httpx.AsyncBaseTransport):
-    def __init__(self, chunks: list[bytes]) -> None:
+    def __init__(self, chunks: list[bytes], headers: dict[str, str] | None = None) -> None:
         self.counter = {"read": 0}
         self.chunks = chunks
+        self.headers = headers or {"content-type": "application/json"}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
-            headers={"content-type": "application/json"},
+            headers=self.headers,
             stream=_Chunks(self.chunks, self.counter),
         )
 
@@ -439,6 +450,16 @@ async def test_the_probe_never_inflates_a_compressed_body():
     import gzip  # noqa: PLC0415
 
     body = gzip.compress(gzip.compress(b'{"status":"ok"}'))
+    transport = _CountingTransport(
+        [body],
+        headers={"content-type": "application/json", "content-encoding": "gzip, gzip"},
+    )
+    accept_server, accept_port = await _port_that_accepts()
+    async with accept_server, httpx.AsyncClient(transport=transport) as client:
+        out = await probe(f"http://127.0.0.1:{accept_port}/health", client)
+    assert out.status == 200 and out.health_contract is None  # never inflated, so never parsed
+    assert transport.counter["read"] == 0
+
     server, port = await serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip, gzip\r\n"
         b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
@@ -449,7 +470,20 @@ async def test_the_probe_never_inflates_a_compressed_body():
 
 
 async def test_deeply_nested_json_is_a_result_not_a_crash():
-    body = b"[" * 65536
+    # Closed, and no longer than the read cap. An unclosed run, or a longer body truncated to one, is only a decode
+    # error: CPython raises RecursionError for genuine nesting, which is the path this name claims to cover.
+    depth = probe_mod.MAX_BODY_BYTES // 2
+    body = b"[" * depth + b"]" * depth
+    server, port = await serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    )
+    async with server, httpx.AsyncClient() as client:
+        out = await probe(f"http://127.0.0.1:{port}/health", client)
+    assert out.ok and out.health_contract is None
+
+
+async def test_truncated_json_is_a_result_not_a_crash():
+    body = b"[" * probe_mod.MAX_BODY_BYTES
     server, port = await serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
     )
@@ -474,3 +508,94 @@ def test_a_firewall_hint_does_not_paste_an_untrusted_source():
     assert "<the broker's address>" in text
     kept = " ".join(_firewall(11434, "192.0.2.10").try_)
     assert "192.0.2.10" in kept and "11434" in kept
+
+
+def _move(client: TestClient, url: str) -> None:
+    assert client.put("/operator/nodes/lab", json={"agent_url": url}, headers=OP).status_code == 200
+
+
+def test_a_moved_nodes_old_containers_do_not_send_a_tenants_token_to_the_new_address(env):
+    broker = make_broker()
+    client = client_for(broker)
+    _move(client, "http://192.168.1.20:9110")
+    manifest = TenantManifest.model_validate(
+        {
+            "tenant": "argus-echo",
+            "residents": [
+                {
+                    "name": "xtts",
+                    "adapter": "argus-http",
+                    "container": "argus-echo-xtts",
+                    "vram_mb": 2000,
+                    "admin_auth": True,
+                }
+            ],
+        }
+    )
+    broker.registry.register(manifest, token="echo-admin")
+    broker.registry.observe(
+        "lab",
+        [ContainerEntry(id="a" * 64, name="argus-echo-xtts", running=True, ports=[PortMap(private=8141, public=8141)])],
+    )
+    broker.reconcile()
+    svc = next(s for s in broker.config.services if s.id == "xtts")
+    assert svc.headers() == {"Authorization": "Bearer echo-admin"}
+
+    _move(client, "http://192.168.1.99:9110")  # nothing at the new address has reported anything yet
+    assert not [s for s in broker.config.services if s.id == "xtts"]
+
+
+def test_a_poll_of_the_old_address_that_lands_after_a_move_is_dropped(env, monkeypatch):
+    broker = make_broker()
+    client = client_for(broker)
+    _move(client, "http://192.168.1.20:9110")
+    manifest = TenantManifest.model_validate(
+        {
+            "tenant": "argus-echo",
+            "residents": [
+                {
+                    "name": "xtts",
+                    "adapter": "argus-http",
+                    "container": "argus-echo-xtts",
+                    "vram_mb": 2000,
+                    "admin_auth": True,
+                }
+            ],
+        }
+    )
+    broker.registry.register(manifest, token="echo-admin")
+    old = NodeSnapshot(
+        node="lab",
+        taken_at=utc_now(),
+        agent_version="0",
+        gpus=[],
+        processes=[],
+        inventory=[
+            ContainerEntry(
+                id="a" * 64, name="argus-echo-xtts", running=True, ports=[PortMap(private=8141, public=8141)]
+            )
+        ],
+    )
+
+    async def moved_while_polling(name, cfg):
+        _move(client, "http://192.168.1.99:9110")  # the operator's edit, while the old host is still answering
+        return old, None
+
+    monkeypatch.setattr(broker, "_fetch_snapshot", moved_while_polling)
+    asyncio.run(broker.refresh("lab"))
+    broker.reconcile()
+    assert not [s for s in broker.config.services if s.id == "xtts"]
+    assert "lab" not in broker.registry.inventory
+    assert broker.nodes["lab"].agent_url == "http://192.168.1.99:9110"
+    assert not broker.nodes["lab"].reachable
+
+
+@pytest.mark.parametrize(
+    ("source", "rendered"),
+    [("fe80::1%$(reboot)", "fe80::1"), ("fe80::%eth0;reboot/64", "fe80::/64"), ("10.0.0.0/24", "10.0.0.0/24")],
+)
+def test_a_firewall_hint_never_carries_an_ipv6_scope_id(source, rendered):
+    """The hint's commands are pasted into a root shell, and ipaddress keeps a scope id as free text."""
+    tries = probe_mod._firewall(8188, source).try_
+    assert f"from {rendered} to any port 8188" in tries[0]
+    assert not any("%" in t or "$(" in t or "reboot" in t for t in tries)

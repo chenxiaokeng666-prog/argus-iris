@@ -142,6 +142,25 @@ async def test_a_failure_to_advertise_does_not_stop_the_broker(
     await advertiser.stop()
 
 
+async def test_a_cancelled_start_releases_the_zeroconf_it_made(
+    monkeypatch: pytest.MonkeyPatch, fake: type[FakeZeroconf]
+) -> None:
+    registering = asyncio.Event()
+
+    async def hang(self, info, **_kwargs) -> None:  # noqa: ANN001, ANN003
+        registering.set()
+        await asyncio.Event().wait()  # the network never answers: the broker's shutdown cancels start()
+
+    monkeypatch.setattr(fake, "async_register_service", hang)
+    advertiser = Advertiser(Advertisement(name="garage", port=8120, host="0.0.0.0"))  # noqa: S104
+    task = asyncio.ensure_future(advertiser.start())
+    await registering.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.made[0].closed  # the sockets and background tasks are released, not left for a stop() that never comes
+
+
 async def test_without_the_extra_the_broker_runs_unadvertised(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "zeroconf", None)  # import zeroconf now raises ImportError
     advertiser = Advertiser(Advertisement(name="garage", port=8120, host="0.0.0.0"))  # noqa: S104
@@ -187,3 +206,24 @@ def test_serve_advertises_only_when_asked_and_reachable(
     if advertised:
         assert seen[0].port == 8123 and seen[0].host == host
     assert advertise.SERVICE_TYPE == "_argus-iris._tcp.local."
+
+
+def test_a_failing_advertiser_still_closes_the_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = Broker(BrokerConfig.model_validate(CONFIG), client=network())
+    closed = {"n": 0}
+    original = broker.aclose
+
+    async def closing() -> None:
+        closed["n"] += 1
+        await original()
+
+    broker.aclose = closing  # type: ignore[method-assign]
+
+    async def boom(self) -> None:  # noqa: ANN001
+        raise OSError("no multicast")
+
+    monkeypatch.setattr(Advertiser, "start", boom)
+    ad = Advertisement(name="garage", port=8120, host="0.0.0.0")  # noqa: S104
+    with pytest.raises(OSError, match="no multicast"), TestClient(create_app(broker=broker, poll=True, advertise=ad)):
+        pass
+    assert closed["n"] == 1
