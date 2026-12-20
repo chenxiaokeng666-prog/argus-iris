@@ -22,6 +22,11 @@ services:
     container_name: argus-iris-staging
     command: ["argus-iris", "serve"]
     restart: unless-stopped
+    # The broker writes its state volume and nothing else, and needs no capability.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "127.0.0.1:${IRIS_STAGING_PORT:-8121}:8120"
     volumes:

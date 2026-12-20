@@ -32,6 +32,7 @@ function pairCommand({ name, address, broker, token, version }) {
   return [
     "docker run -d --name iris-agent --restart unless-stopped",
     "--user root --gpus all --pid host --cgroupns host",
+    "--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges",
     // One address, never all of them: the agent holds the Docker socket, and Docker's ports bypass ufw.
     `-p ${address || "GPU-MACHINE-ADDRESS"}:9110:9110`,
     "-v /var/run/docker.sock:/var/run/docker.sock -v /sys/fs/cgroup:/sys/fs/cgroup:ro",

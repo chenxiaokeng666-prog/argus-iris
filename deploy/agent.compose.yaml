@@ -9,6 +9,11 @@ services:
     # socket makes it root-equivalent anyway (CLAUDE.md), so it runs as root rather than asking each host for a gid.
     user: root
     restart: unless-stopped
+    # It needs the socket, the host's PIDs and the GPU, and no capability beyond those.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # Listed in the broker's service directory under its own name, with the health it serves (argus-cortex#212).
     labels:
       argus.peer: iris-agent
