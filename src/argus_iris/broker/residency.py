@@ -31,7 +31,9 @@ are handed over one at a time (#6).
 - **External services** (``adapter: external``): iris cannot free one unless it has ``evict_by: stop``; then
   idle-kill stops its container, and so may admission when a lease needs the room, both only while the matching rule
   is enforced (a rule with nothing but ``enforce: true`` opts it into admission alone). One admission stopped is
-  warmed again (the agent starts it) once no lease is active on its node and the node can admit it.
+  warmed again (the agent starts it) once no lease is active on its node and the node can admit it. A llama-server
+  that is not a router is treated the same way: it has no unload route. A pinned llama-cpp resident is never evicted,
+  but iris does not restore one.
 """
 
 from __future__ import annotations
@@ -46,7 +48,7 @@ from argus_cortex import utc_now
 
 from argus_iris.broker.config import ServiceConfig
 from argus_iris.broker.policy import Policy, ResidentRule
-from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, on_gpu
+from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, no_unload, on_gpu
 from argus_iris.models import NodeState, Resident, ResidentPolicy, ResidentSource
 
 if TYPE_CHECKING:
@@ -167,8 +169,8 @@ class Residency:
     ) -> tuple[str | None, str | None]:
         ollama = r.source == ResidentSource.OLLAMA
         left = (r.expires_at - now).total_seconds() if r.expires_at else None
-        external = r.source == ResidentSource.EXTERNAL
-        stoppable = external and (svc := self._service(r)) is not None and svc.evict_by == "stop"
+        fixed = no_unload(r)
+        stoppable = fixed and (svc := self._service(r)) is not None and svc.evict_by == "stop"
         if pinned:
             if ollama and (r.expires_at is None or r.expires_at - now < PIN_HORIZON):
                 return "pin", "pinned: keep_alive -1"
@@ -186,7 +188,7 @@ class Residency:
             if ollama and left is not None and left < REFRESH_MARGIN_S and left < due:
                 return "extend", f"keep_alive to {int(due + REFRESH_MARGIN_S)}s"
             return None, None
-        if r.source == ResidentSource.PROCESS or (external and not stoppable):
+        if r.source == ResidentSource.PROCESS or (fixed and not stoppable):
             return None, "due, but iris has no adapter for it"
         state = r.detail.get("model_state")
         if state == "cpu":

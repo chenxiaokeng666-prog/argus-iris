@@ -85,6 +85,7 @@ from pydantic import BaseModel
 
 from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.policy import Policy
+from argus_iris.broker.resident_facts import no_unload
 from argus_iris.models import NodeState, Resident, ResidentSource, ServiceState
 
 log = structlog.get_logger("argus_iris.leases")
@@ -896,7 +897,7 @@ class LeaseBook:
         return self._last_class.get((r.node, _model_key(r.model) or r.service), "background")
 
     def _stoppable(self, r: Resident) -> bool:
-        """An external resident admission may stop: ``evict_by: stop``, and a policy rule matching it enforced. A
+        """A resident with no unload route (:func:`no_unload`) that admission may stop: ``evict_by: stop``, and a policy rule matching it enforced. A
         stop takes the whole service away (its clients fall back), so it is opted into per resident, observe first."""
         svc = next((s for s in self.config.services if s.id == r.service and s.node == r.node), None)
         rule = self.policy.rule_for(r)
@@ -944,7 +945,7 @@ class LeaseBook:
             if (
                 r.source == ResidentSource.PROCESS  # no adapter to evict it
                 or (r.tenant is not None and r.tenant == rec.tenant)  # the tenant's own: evicting it is self-defeating
-                or (r.source == ResidentSource.EXTERNAL and not self._stoppable(r))
+                or (no_unload(r) and not self._stoppable(r))
                 or (not freed_up and (r.busy or r.idle_s is None or r.idle_s < self.config.admission_min_idle_s))
                 or r.id in busy
                 or (failed and (now - failed).total_seconds() < EVICT_RETRY_S)

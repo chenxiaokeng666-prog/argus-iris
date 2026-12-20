@@ -60,17 +60,49 @@ agent still samples the GPU. `/health` then shows a `docker_error`, and GPU proc
   Docker-compatible API: point `IRIS_AGENT_DOCKER_SOCKET` at it. A rootful socket (`/run/podman/podman.sock`) is
   host-root-equivalent, the same as Docker's. Rootless Podman is the narrower choice.
 
+## llama.cpp's server
+
+`adapter: llama-cpp` reads [`llama-server`](https://github.com/ggml-org/llama.cpp/tree/master/tools/server):
+
+```yaml
+services:
+  - { id: llama-cpp, node: gpu0, adapter: llama-cpp, base_url: "http://127.0.0.1:8080", container: llama-cpp }
+```
+
+With `--api-key`, set `token_env` to the name of a variable holding the key. Set `container`: the VRAM figure is what
+the agent sees that container hold, so without it the server is listed up or down and its memory shows as a
+`pid-<pid>` process. The whole server is one resident; `detail.models` names what it has loaded and `detail.sleeping`
+what `--sleep-idle-seconds` has put to sleep.
+
+| | Router mode (started without a model) | One model (`-m`, `-hf`) |
+|---|---|---|
+| Loaded models | `GET /models` | `GET /props` |
+| Evict | `POST /models/unload` for every loaded and sleeping model, confirmed by NVML | no unload route: only `evict_by: stop` |
+
+A single-model server therefore needs `evict_by: stop` to be freed, with everything that setting requires (below).
+Without it iris reports the server and never evicts it. In router mode, `evict_by` is ignored.
+
+**Start it with `--metrics`.** iris reads whether it is busy from `/metrics`, which does not count as use of the
+server. Without it iris falls back to `/slots`, and llama.cpp restarts its `--sleep-idle-seconds` timer on every such
+read: **a server polled that way never goes to sleep**. With neither (`--no-slots` and no `--metrics`) iris cannot tell,
+treats the server as busy and never evicts it. A sleeping model is not asked either way.
+
+iris does not load models: the router loads one on the next request for it. So a pinned llama.cpp resident is never
+evicted, but is not restored if something else unloads it.
+
+This was tried against llama.cpp b13499 on CPU. Unloading has not yet been measured on a GPU.
+
 ## Workloads without their own adapter
 
-iris has four adapters: `comfyui`, `ollama`, `argus-http` (services that implement the Argus resident contract) and
-`external` (anything else with an HTTP health check). vLLM, llama.cpp's server, LM Studio, text-generation-webui,
+iris has five adapters: `comfyui`, `ollama`, `llama-cpp`, `argus-http` (services that implement the Argus resident
+contract) and `external` (anything else with an HTTP health check). vLLM, LM Studio, text-generation-webui,
 a training job and the like use `external`:
 
 ```yaml
 services:
   - { id: vllm, node: gpu0, adapter: external, base_url: "http://127.0.0.1:8000", health_path: /health,
       container: vllm }
-  - { id: llama-cpp, node: gpu0, adapter: external, base_url: "http://127.0.0.1:8080", health_path: /health }
+  - { id: webui, node: gpu0, adapter: external, base_url: "http://127.0.0.1:7860", health_path: / }
 ```
 
 What iris knows about an `external` service:
