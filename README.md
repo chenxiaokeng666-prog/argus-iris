@@ -105,10 +105,15 @@ Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the br
 
 ```bash
 IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
-uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml      # broker + dashboard, :8120
+IRIS_STATE_DIR="$PWD/state" IRIS_GENERATE_CALLER_TOKEN=1 \
+  uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml    # broker + dashboard, :8120
 ```
 
-`pip install 'argus-iris[server,agent,cli]'` works too.
+`IRIS_GENERATE_CALLER_TOKEN=1` makes the broker create its tokens; without them every route that changes something
+answers 403. Print one with `IRIS_STATE_DIR="$PWD/state" uvx --from 'argus-iris[server,cli]' argus-iris token -c iris.yaml`
+(add `--operator` for the Manage tab's).
+
+`pip install 'argus-iris[server,agent,cli]'` works too. Plain `pip install argus-iris` lacks the command line.
 
 ## Platforms
 
