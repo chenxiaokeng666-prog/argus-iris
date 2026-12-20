@@ -72,17 +72,16 @@ when advertising fails, the broker logs `zeroconf_not_advertised` with the reaso
 
 0.3.0 moved the image from root to uid 8120 (group `argus`). Upgrading a broker from 0.2.x, in this order:
 
-1. **Deploy 0.5.0 or later, not 0.3.x or 0.4.x, through Octopus.** Before 0.5.0 the render step wrote the config
-   `root:root`, mode 640, which the release's own `check` cannot read: the step fails with
-   `Permission denied: '/cfg/iris.yaml.next'`. 0.5.0's scripts give the deploy directory and its files group 8120. By
-   hand, run `chgrp -R 8120 <deploy directory>` once instead
-   (`IRIS_DEPLOY_ROOT`; its default is set in `.octopus/scripts/deploy-broker.sh`).
+1. **Make the config readable by group 8120.** The broker must be able to read `iris.yaml` and `policy.yaml`:
+   `chgrp 8120` them and keep mode 640. If you deploy with the scripts in `.octopus/scripts/`, use 0.5.0 or later,
+   which does this itself; earlier render steps wrote `root:root` and failed with
+   `Permission denied: '/cfg/iris.yaml.next'`.
 2. **Stop the old broker, then chown its state volume, then start the new one.** Changing the volume while 0.2.x still
    runs does not hold: it rewrites `registrations.json` as root, mode 600, at its next registration. The new broker
    then logs `registrations_unreadable`, starts with no registrations, and replaces the file at its first save. The
    tenants come back as they re-register, within `registration_ttl_s`, but nodes and services added in **Manage**
-   and node approvals do not ([Troubleshooting](#troubleshooting)). With Octopus, run the two commands below on the
-   broker host right before you deploy, and deploy straight after.
+   and node approvals do not ([Troubleshooting](#troubleshooting)). Run the two commands below on the broker host, then
+   start the new broker straight after.
 
    ```bash
    docker stop argus-iris    # the broker's container (`container_name` in deploy/broker.compose.yaml)
@@ -113,7 +112,7 @@ IRIS_TAG=0.5.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IR
 ```
 
 It replaces the running agent and waits until it reports that version. `IRIS_ENV=staging` runs the report-only
-broker on `:8121` instead.
+broker on `:8121` instead; with `IRIS_AGENT_TOKEN` exported, the script gives it the read-only token it needs.
 
 ### Octopus Deploy (optional)
 
