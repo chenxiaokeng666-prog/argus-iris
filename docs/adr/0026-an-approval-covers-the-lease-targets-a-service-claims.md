@@ -49,10 +49,7 @@ cover targets no longer matches: the operator approves again.
 - Bad: services approved on a development build of 0.6.0 need approving once more.
 - Bad: a registration saved before approvals keeps any target it claimed then without an operator seeing it; it is
   listed under **Services**.
-- Bad: an approval does not cover the manifest's other fields. Any caller can still change a tenant's `kinds` (which
-  target, node and priority its own leases take, among approved services), and `host_ram_restart_mb` in any manifest,
-  approved or not, is read for whichever container it names when an enforced policy rule sets no
-  `restart_host_ram_mb` of its own.
+- Bad: an approval covers what a service is and which leases it takes, not the manifest's other fields.
 
 ## Sources
 
