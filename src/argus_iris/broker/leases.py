@@ -1298,8 +1298,8 @@ class LeaseBook:
 
     def _use_key(self, rec: LeaseRecord) -> str:
         placed = self._services.get(rec.lease_id)
-        if placed and any(s.id == placed and s.adapter == "llama-cpp" for s in self.config.services):
-            return placed  # one resident for the whole server, whatever model the lease names
+        if placed and any(s.id == placed and s.adapter != "ollama" for s in self.config.services):
+            return placed  # one resident for the whole service, whatever model the lease names: only Ollama lists them
         return _model_key(target_model(rec.target)) or placed or target_service(rec.target)
 
     @staticmethod

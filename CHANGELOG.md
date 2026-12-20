@@ -41,6 +41,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- A lease that names a model on a ComfyUI, argus-http or external service (`comfyui:flux`) now counts as using that
+  service, so idle-kill leaves it alone and its priority class is remembered (#225).
 - Dashboard on a touch screen: a resident's policy note, what **Warm** and **Evict** do, why a busy resident's
   button is off, and what the services **Queue** figures mean are printed where only a hover tooltip had them (#148).
 - Dashboard on a touch screen: the header chips, a granted lease's reason and admissible-at-grant, a resident's tenant
