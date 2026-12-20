@@ -1,6 +1,7 @@
 """iris-agent's FastAPI app: a polled snapshot, Prometheus metrics, and allow-listed container actions.
 
-Serves :9110: ``/snapshot``, ``/metrics``, ``/health`` and ``POST /containers/{name}/{start|stop|restart}``, gated by
+Serves :9110: ``/snapshot`` (the read token of :mod:`argus_iris.agent_read`, when ``IRIS_AGENT_TOKEN`` is set),
+``/metrics``, ``/health`` and ``POST /containers/{name}/{start|stop|restart}``, gated by
 ``IRIS_AGENT_TOKEN`` and the agent's own ``IRIS_AGENT_CONTAINERS`` allowlist. ``IRIS_AGENT_MANAGE_LABEL`` opts this
 host in to also allowing containers labelled ``argus.iris.manage=true``. The snapshot's ``inventory`` lists every
 container (ports, ``argus.*`` labels, ``managed``). With ``IRIS_BROKER_URL`` set the agent announces its node.
@@ -21,6 +22,7 @@ from pathlib import Path
 import httpx
 import structlog
 from argus_cortex import utc_now
+from argus_cortex.auth import check_bearer
 from argus_cortex.service import DependencyCheck, install_health
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import Response
@@ -28,7 +30,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_l
 from prometheus_client.core import GaugeMetricFamily
 
 import argus_iris
-from argus_iris import guards
+from argus_iris import agent_read, guards
 from argus_iris.agent import procfs
 from argus_iris.agent.docker import DEFAULT_SOCKET, MANAGE_LABEL, ContainerInfo, DockerClient, DockerError, label_true
 from argus_iris.agent.nvml import NvmlSampler, Sample
@@ -384,7 +386,12 @@ def create_app(settings: AgentSettings | None = None, *, agent: Agent | None = N
     app.state.agent = agent
 
     @app.get("/snapshot", response_model=NodeSnapshot)
-    async def snapshot() -> NodeSnapshot:
+    async def snapshot(authorization: str | None = Header(default=None)) -> NodeSnapshot:
+        if settings.token and not (
+            check_bearer(authorization, agent_read.read_token(settings.token))
+            or check_bearer(authorization, settings.token)
+        ):
+            raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
         if agent.snapshot is None:
             raise HTTPException(503, "no sample yet")
         return agent.snapshot

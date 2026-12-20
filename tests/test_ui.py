@@ -374,3 +374,20 @@ def test_pasting_an_ollama_url_keeps_the_base_path() -> None:
     )
     out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out == {"base": "/ollama", "health": "/ollama"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run pair.js's command")
+def test_the_pair_command_publishes_the_agent_on_one_address_only() -> None:
+    src = (resources.files("argus_iris") / "ui" / "pair.js").read_text()
+    script = "\n".join(
+        [
+            _js_function(src, "function pairCommand"),
+            "console.log(JSON.stringify([pairCommand({ address: '192.168.1.20', version: '' }),",
+            "  pairCommand({ address: '', version: '' })]));",
+        ]
+    )
+    filled, blank = json.loads(
+        subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+    )
+    assert "-p 192.168.1.20:9110:9110 " in filled
+    assert "-p GPU-MACHINE-ADDRESS:9110:9110 " in blank and "-p 9110:9110" not in blank

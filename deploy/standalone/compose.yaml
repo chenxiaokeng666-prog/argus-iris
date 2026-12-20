@@ -37,6 +37,7 @@ services:
       - ./policy.yaml:/etc/argus-iris/policy.yaml:ro
       - iris-state:/var/lib/argus-iris        # registrations, the Manage tab's entries and the tokens
     environment:
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}   # extra DNS names to answer to (SECURITY.md)
       IRIS_HOST: ${IRIS_BIND:-127.0.0.1}
       IRIS_PORT: ${IRIS_PORT:-8120}
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
@@ -65,6 +66,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
     environment:
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}   # extra DNS names to answer to (SECURITY.md)
       IRIS_AGENT_HOST: 127.0.0.1  # never IRIS_BIND; iris.yaml's agent_url is this address too
       IRIS_AGENT_PORT: ${IRIS_AGENT_PORT:-9110}
       IRIS_AGENT_NODE: gpu0       # must match the node name in iris.yaml

@@ -61,7 +61,8 @@ def test_the_dashboard_and_every_route_it_reads_stay_under_the_prefix(monkeypatc
         for script in ("app.js", "manage.js"):
             assert "new URL(`../${path}`, location.href)" in (UI / script).read_text()
         for route in ("health", "config", "nodes", "services", "registry", "directory", "leases", "policy"):
-            assert c.get(urljoin(str(page.url), f"../{route}")).status_code == 200, route
+            auth = {"Authorization": "Bearer tok"}
+            assert c.get(urljoin(str(page.url), f"../{route}"), headers=auth).status_code == 200, route
         assert c.get(f"{PREFIX}/health").json()["ingress"] is True
 
 

@@ -27,6 +27,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock   # container inspect + allow-listed start/stop/restart
       - /sys/fs/cgroup:/sys/fs/cgroup:ro            # per-container anonymous memory
     environment:
+      # DNS names iris also answers to, besides IP addresses, localhost and private names (SECURITY.md).
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: utility,compute
       ARGUS_PEER: iris-agent      # the argus.peer label above, repeated for /health

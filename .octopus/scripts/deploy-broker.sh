@@ -10,6 +10,7 @@ env_name=$(var IRIS_ENV)
 root=$(var IRIS_DEPLOY_ROOT "/srv/argus-iris/$env_name")
 IRIS_TAG=$(var IRIS_TAG); export IRIS_TAG
 HOST_IP=$(var HOST_IP 127.0.0.1); export HOST_IP
+IRIS_ALLOWED_HOSTS=$(var IRIS_ALLOWED_HOSTS ""); export IRIS_ALLOWED_HOSTS
 
 if [ ! -f "$root/iris.yaml.next" ] && [ ! -f "$root/iris.yaml" ]; then
   echo "nothing rendered in $root: run render-config.sh first" >&2; exit 1
@@ -26,6 +27,12 @@ case "$env_name" in
   staging)
     project=argus-iris-staging file=broker.staging.compose.yaml service=argus-iris-staging
     IRIS_STAGING_PORT=$(var IRIS_PORT 8121); export IRIS_STAGING_PORT
+    # Agents with a token want one on /snapshot (ADR-0025). Staging gets the read token derived from it, which reads and
+    # can do nothing else, never the agent token itself (argus_iris/agent_read.py).
+    if [ -n "${IRIS_AGENT_TOKEN:-}" ]; then
+      IRIS_AGENT_READ_TOKEN=$(python3 -c 'import hashlib, hmac, os; print(hmac.new(os.environ["IRIS_AGENT_TOKEN"].encode(), b"argus-iris:agent-read:v1", hashlib.sha256).hexdigest())')
+      export IRIS_AGENT_READ_TOKEN
+    fi
     ;;
   *) echo "unknown environment: $env_name" >&2; exit 2 ;;
 esac

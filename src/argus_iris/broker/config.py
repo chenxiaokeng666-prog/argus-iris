@@ -104,6 +104,7 @@ class RegisteredService(ServiceConfig):
     tenant: str
     resident: str  # the manifest resident's name
     managed: bool | None = None  # the node's agent would start or restart its container; None: agent does not say
+    approved: bool = False  # an operator let iris send it requests, at this address and on these paths (ADR-0026)
     _token: str | None = PrivateAttr(default=None)
 
     def headers(self) -> dict[str, str]:

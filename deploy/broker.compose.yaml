@@ -30,6 +30,8 @@ services:
     group_add:
       - "8120"                    # broker.env's group, argus (the image's own user is already in it)
     environment:
+      # DNS names iris also answers to, besides IP addresses, localhost and private names (SECURITY.md).
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
       IRIS_POLICY: /etc/argus-iris/policy.yaml
       IRIS_STATE_DIR: /var/lib/argus-iris

@@ -178,7 +178,7 @@ again (0.4.0 does not keep the mark): check the list.
 
 The dashboard's **Connect** tab has one command under **Add a GPU host** ([ADR-0019](adr/0019-the-operator-pairs-an-agent-with-one-command.md)).
 Run it on the GPU machine: it starts the agent in Docker with this broker's address, a node name and the agent token,
-and the node appears on the GPUs tab within a minute. If it will run services with an admin token, then press **Approve**
+publishes port 9110 on the machine's LAN address only (type it in; Docker's published ports bypass ufw), and the node appears on the GPUs tab within a minute. If it will run services with an admin token, then press **Approve**
 for it under **Services**.
 
 - **The agent token** goes into the command only when you press the button for it, which needs the operator token. A

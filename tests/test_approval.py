@@ -1,0 +1,158 @@
+"""A tenant's services get no request until an operator approves where they are and which paths they use (ADR-0026),
+and the routes that describe the install need a token (ADR-0025)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from argus_cortex.gpu_wire import TenantManifest
+from fastapi.testclient import TestClient
+
+from argus_iris import agent_read
+from argus_iris.broker.config import BrokerConfig
+from argus_iris.broker.state import Broker
+from argus_iris.server.app import create_app
+
+CALLER = {"Authorization": "Bearer caller-tok"}
+OP = {"Authorization": "Bearer op-tok"}
+CONFIG = {"nodes": {"gpu0": {"agent_url": "http://192.0.2.10:9110"}}}
+SNAPSHOT = {"node": "gpu0", "taken_at": "2026-12-20T00:00:00Z", "agent_version": "t", "gpus": [], "processes": []}
+ADMIN_READS = ("/config", "/policy", "/registry", "/tenants")
+
+
+def manifest(warm_path: str = "/admin/shutdown") -> dict:
+    resident = {"name": "r", "adapter": "argus-http", "port": 8000, "warm_path": warm_path}
+    return {"tenant": "x", "node": "gpu0", "residents": [resident]}
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "caller-tok")
+    monkeypatch.setenv("IRIS_OPERATOR_TOKEN", "op-tok")
+    monkeypatch.setenv("IRIS_AGENT_TOKEN", "agent-tok")
+    monkeypatch.delenv("IRIS_AGENT_READ_TOKEN", raising=False)
+    monkeypatch.setenv("IRIS_STATE_DIR", str(tmp_path))
+    return tmp_path
+
+
+def make(seen: list[httpx.Request]) -> Broker:
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/snapshot":
+            return httpx.Response(200, json=SNAPSHOT)
+        return httpx.Response(200, json={"loaded": False, "model_state": "unloaded", "busy": False})
+
+    return Broker(BrokerConfig.model_validate(CONFIG), client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+def to_service(seen: list[httpx.Request]) -> list[tuple[str, str]]:
+    return [(r.method, r.url.path) for r in seen if r.url.port == 8000]
+
+
+def approvals(client: TestClient) -> list[str]:
+    tenant = client.get("/registry", headers=OP).json()["tenants"][0]
+    return [p["approval"] for p in tenant["placements"]]
+
+
+def approve(client: TestClient, ids: list[str], headers: dict = OP) -> httpx.Response:
+    return client.post("/operator/tenants/x/approve", json={"approvals": ids}, headers=headers)
+
+
+def test_nothing_is_sent_to_a_service_until_an_operator_approves_it(env) -> None:
+    seen: list[httpx.Request] = []
+    broker = make(seen)
+    with TestClient(create_app(broker=broker, poll=False)) as client:
+        placed = client.post("/tenants", json=manifest(), headers=CALLER).json()["placements"]
+        assert [p["approved"] for p in placed] == [False]
+        client.portal.call(broker.poll_once)
+        r = client.post("/services/r/warm?force=true", headers=CALLER)
+        assert r.status_code == 409 and "operator to approve" in r.json()["detail"]
+        assert to_service(seen) == []
+
+        ids = approvals(client)
+        assert approve(client, ids, CALLER).status_code == 401  # the caller cannot approve itself
+        assert approve(client, ["0" * 16]).status_code == 409
+        assert approve(client, ids).json()["changed"] is True
+        assert approve(client, ids).json()["changed"] is False
+        client.portal.call(broker.poll_once)
+        assert client.post("/services/r/warm?force=true", headers=CALLER).status_code == 200
+        assert ("POST", "/admin/shutdown") in to_service(seen)
+
+        # Another path is another approval: what was allowed does not carry over.
+        seen.clear()
+        client.post("/tenants", json=manifest("/admin/delete"), headers=CALLER)
+        client.portal.call(broker.poll_once)
+        assert client.post("/services/r/warm?force=true", headers=CALLER).status_code == 409
+        assert to_service(seen) == []
+        assert approve(client, ids).status_code == 409  # what the operator saw is gone
+        # Going back to what was approved needs no second click.
+        client.post("/tenants", json=manifest(), headers=CALLER)
+        assert [s["approved"] for s in client.get("/services").json()] == [True]
+
+        client.delete("/tenants/x?purge=true", headers=CALLER)
+        client.post("/tenants", json=manifest(), headers=CALLER)
+        assert [s["approved"] for s in client.get("/services").json()] == [False]
+
+
+def test_an_approval_survives_a_restart_and_an_upgrade_keeps_what_was_working(env) -> None:
+    with TestClient(create_app(broker=make([]), poll=False)) as client:
+        client.post("/tenants", json=manifest(), headers=CALLER)
+        approve(client, approvals(client))
+    assert make([]).registry.services[0].approved
+
+    state = env / "registrations.json"
+    data = json.loads(state.read_text())
+    del data["tenants"]["x"]["approvals"], data["tenants"]["x"]["grandfathered"]  # as an older broker saved it
+    state.write_text(json.dumps(data))
+    upgraded = make([])
+    assert upgraded.registry.services[0].approved
+    assert make([]).registry.services[0].approved  # and after a second restart
+
+    upgraded.registry.register(TenantManifest.model_validate(manifest("/admin/delete")))
+    upgraded.reconcile()
+    assert not upgraded.registry.services[0].approved  # only what was saved then is taken as read
+
+
+def test_admin_reads_need_the_caller_or_operator_token(env, monkeypatch) -> None:
+    with TestClient(create_app(broker=make([]), poll=False)) as client:
+        for path in ADMIN_READS:
+            assert client.get(path).status_code == 401, path
+            assert client.get(path, headers={"Authorization": "Bearer nope"}).status_code == 401, path
+            assert client.get(path, headers=CALLER).status_code == 200, path
+            assert client.get(path, headers=OP).status_code == 200, path
+        for path in ("/health", "/nodes", "/leases", "/services", "/directory", "/metrics"):
+            assert client.get(path).status_code == 200, path
+        monkeypatch.delenv("ARGUS_GPU_BROKER_TOKEN")
+        monkeypatch.delenv("IRIS_OPERATOR_TOKEN")
+        for path in ADMIN_READS:
+            assert client.get(path, headers=CALLER).status_code == 403, path
+
+
+def test_the_broker_reads_agents_with_the_read_token_never_the_agent_token(env, monkeypatch) -> None:
+    async def sent() -> str | None:
+        seen: list[httpx.Request] = []
+        broker = make(seen)
+        await broker.poll_once()
+        await broker.aclose()
+        return next(r for r in seen if r.url.path == "/snapshot").headers.get("authorization")
+
+    assert asyncio.run(sent()) == f"Bearer {agent_read.read_token('agent-tok')}"
+    monkeypatch.delenv("IRIS_AGENT_TOKEN")
+    assert asyncio.run(sent()) is None
+    monkeypatch.setenv("IRIS_AGENT_READ_TOKEN", "given")  # the staging broker's
+    assert asyncio.run(sent()) == "Bearer given"
+
+
+def test_the_staging_deploy_derives_the_same_read_token() -> None:
+    script = (Path(__file__).parents[1] / ".octopus/scripts/deploy-broker.sh").read_text()
+    code = script.split("IRIS_AGENT_READ_TOKEN=$(python3 -c '", 1)[1].split("')\n", 1)[0]
+    out = subprocess.run(
+        [sys.executable, "-c", code], env={"IRIS_AGENT_TOKEN": "agent-tok"}, capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == agent_read.read_token("agent-tok")
