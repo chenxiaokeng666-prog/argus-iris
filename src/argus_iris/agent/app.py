@@ -28,6 +28,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, generate_l
 from prometheus_client.core import GaugeMetricFamily
 
 import argus_iris
+from argus_iris import guards
 from argus_iris.agent import procfs
 from argus_iris.agent.docker import DEFAULT_SOCKET, MANAGE_LABEL, ContainerInfo, DockerClient, DockerError, label_true
 from argus_iris.agent.nvml import NvmlSampler, Sample
@@ -371,7 +372,15 @@ def create_app(settings: AgentSettings | None = None, *, agent: Agent | None = N
             finally:
                 await agent.aclose()
 
-    app = FastAPI(title="iris-agent", version=argus_iris.__version__, lifespan=lifespan)
+    app = FastAPI(
+        title="iris-agent",
+        version=argus_iris.__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    guards.install(app)
     app.state.agent = agent
 
     @app.get("/snapshot", response_model=NodeSnapshot)

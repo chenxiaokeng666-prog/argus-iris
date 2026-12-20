@@ -45,6 +45,7 @@ from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from pydantic import BaseModel, Field, ValidationError
 
 import argus_iris
+from argus_iris import guards
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
 from argus_iris.broker.advertise import Advertisement, Advertiser
 from argus_iris.broker.caller_token import NoAgentToken, ensure_caller_token, pairing_token
@@ -328,10 +329,21 @@ def create_app(
                     await task
             await broker.aclose()
 
-    app = FastAPI(title="argus-iris", version=argus_iris.__version__, lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: the docs pages run a script from a CDN on the dashboard's origin.
+    app = FastAPI(
+        title="argus-iris",
+        version=argus_iris.__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     behind_ingress = ingress()
     refuse = cross_site_refuse(config.trusted_origins)
     app.add_middleware(WriteGuard, refuse=same_host_allowed(refuse) if behind_ingress else refuse)
+    # Behind ingress the Host is whatever the user calls Home Assistant (ADR-0017), so it is checked there only when
+    # IRIS_ALLOWED_HOSTS says which names to expect.
+    guards.install(app, check_host=not behind_ingress or bool(guards.allowed_hosts()))
     app.state.broker = broker
 
     # /health is argus-cortex's ServiceHealth, with the broker's own fields beside it. `status` keeps its meaning:
