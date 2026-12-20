@@ -178,7 +178,7 @@ again (0.4.0 does not keep the mark): check the list.
 
 The dashboard's **Connect** tab has one command under **Add a GPU host** ([ADR-0019](adr/0019-the-operator-pairs-an-agent-with-one-command.md)).
 Run it on the GPU machine: it starts the agent in Docker with this broker's address, a node name and the agent token,
-and the node appears on the GPUs tab within a minute. If it will run services with an admin token, then press **Approve**
+publishes port 9110 on the machine's LAN address only (type it in; Docker's published ports bypass ufw), and the node appears on the GPUs tab within a minute. If it will run services with an admin token, then press **Approve**
 for it under **Services**.
 
 - **The agent token** goes into the command only when you press the button for it, which needs the operator token. A
@@ -227,6 +227,21 @@ curl -s -H "$OP" http://localhost:8120/operator            # what operators adde
 A service takes the config file's fields except `id` (the path) and `token_env`: give `token` as a value instead. It
 is kept (mode 600) and never shown back. Leave it out to keep the current one, or send `""` to clear it. A node is
 removed only once no operator service uses it.
+
+### Approving a tenant's services
+
+A service a tenant registered gets no request from iris until an operator has seen where it is and which paths it uses
+(ADR-0025). Until then it shows as awaiting approval, and iris places no lease on it: the caller is granted one with no
+address and uses its own. On the **Services** tab, check the address, container and paths under the tenant and press
+**Approve**. Without the dashboard:
+
+```sh
+curl -s -H "$OP" http://rtx3090:8120/registry        # each placement has "approval" and "approved"
+curl -s -X POST -H "$OP" -H 'Content-Type: application/json' -d '{"approvals": ["<id>"]}' \
+  http://rtx3090:8120/operator/tenants/<tenant>/approve
+```
+
+A changed address, port, container or path needs approving again.
 
 ### Service directory
 

@@ -29,6 +29,10 @@ services:
     image: *image
     command: ["argus-iris", "serve"]
     restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # Host network so "localhost" in iris.yaml reaches an Ollama or ComfyUI on the host's 127.0.0.1. The broker listens
     # on IRIS_BIND, 127.0.0.1 by default, so nothing is published off loopback unless that is changed.
     network_mode: host  # nosemgrep: compose-loopback listens on ${IRIS_BIND:-127.0.0.1}, not every interface
@@ -37,6 +41,7 @@ services:
       - ./policy.yaml:/etc/argus-iris/policy.yaml:ro
       - iris-state:/var/lib/argus-iris        # registrations, the Manage tab's entries and the tokens
     environment:
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}   # extra DNS names to answer to (SECURITY.md)
       IRIS_HOST: ${IRIS_BIND:-127.0.0.1}
       IRIS_PORT: ${IRIS_PORT:-8120}
       IRIS_CONFIG: /etc/argus-iris/iris.yaml
@@ -55,6 +60,10 @@ services:
     command: ["argus-iris", "agent"]
     user: root                    # it reads the Docker socket, whose group differs from host to host
     restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     network_mode: host  # nosemgrep: compose-loopback listens on 127.0.0.1, not every interface
     pid: host                     # NVML reports host PIDs
     cgroup: host                  # to map a GPU process to its container
@@ -65,6 +74,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
     environment:
+      IRIS_ALLOWED_HOSTS: ${IRIS_ALLOWED_HOSTS:-}   # extra DNS names to answer to (SECURITY.md)
       IRIS_AGENT_HOST: 127.0.0.1  # never IRIS_BIND; iris.yaml's agent_url is this address too
       IRIS_AGENT_PORT: ${IRIS_AGENT_PORT:-9110}
       IRIS_AGENT_NODE: gpu0       # must match the node name in iris.yaml

@@ -6,6 +6,22 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [0.6.0] - not yet released
 
+### Security: read before upgrading
+
+- **Upgrade the broker before the agents.** An agent with `IRIS_AGENT_TOKEN` now wants a token on `/snapshot`; an
+  older broker sends none and would see the node as down. A node added from Manage whose agent has a token must
+  announce itself (`IRIS_BROKER_URL`) (ADR-0024).
+- `/config`, `/policy`, `/registry` and `/tenants` need the caller or operator token (ADR-0024).
+- The broker and agent answer 421 to a `Host` that is a public-style DNS name. List yours in `IRIS_ALLOWED_HOSTS`
+  (a tailnet name, for instance) (ADR-0023).
+- A tenant's new or changed service gets no request from iris until an operator approves it on the **Services** tab.
+  Services registered before the upgrade stay approved (ADR-0025).
+- The pairing command publishes the agent on the address you type, not on every interface.
+- Request bodies are capped at 1 MiB, validation errors no longer echo input, and `/docs`, `/redoc` and
+  `/openapi.json` are gone.
+- Containers run read-only, with no capabilities and `no-new-privileges`. The image's dependencies are locked by hash,
+  and `uv` is no longer in it.
+
 ### Added
 
 - `adapter: llama-cpp` for llama.cpp's `llama-server` (#208): the models it has loaded and whether it is working. A
@@ -17,7 +33,7 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   in the order the broker will serve them, after the granted ones, and shows each one's place (#147).
 - Preemption by priority (#195): with `admission: enforce` and `preempt_by_priority: true`, a queued lease that cannot
   otherwise fit asks preemptible leases of a lower class to yield, and a lease that does not ends `yield_grace_s`
-  (120 s) after it was told. Off by default, where iris only logs whom it would ask (`lease_would_yield`,
+  (120 s) after it was told, while ending it would still make room. Off by default, where iris only logs whom it would ask (`lease_would_yield`,
   `iris_lease_preemptions_total`). See ADR-0022.
 - Docs: [home-assistant.md](docs/home-assistant.md) says what to open when Home Assistant is on its own VLAN (one
   broker per fleet, the connections each layout needs, TLS across the boundary, zeroconf not crossing subnets), and

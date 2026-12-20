@@ -318,7 +318,8 @@ def candidates(
         return [Candidate(n, config.nodes[n].gpu) for n in names], None
 
     name = target_service(rec.target)
-    services = [s for s in config.services if s.answers(name)]
+    # A service no operator has approved is one iris does not manage yet: it gets no lease placed on it (ADR-0025).
+    services = [s for s in config.services if s.answers(name) and not s.pending]
     services = [s for s in services if (not wanted or s.node == wanted) and _meets(nodes.get(s.node), constraints)]
     if not services:
         return [], f"no configured service serves {rec.target}" + (f" on {wanted}" if wanted else "")
@@ -616,7 +617,8 @@ class LeaseBook:
         for holder_id, by in told.items():
             if holder_id in self._preempt and (holder := self.leases.get(holder_id)) and holder.expires_at:
                 self._yield_by[holder_id] = by
-                holder.expires_at = min(holder.expires_at, by)
+                if by > self._clock():  # past it, tick() decides
+                    holder.expires_at = min(holder.expires_at, by)
 
     def _admit(self, rec: LeaseRecord, now: datetime, reserved: Counter[str]) -> None:
         cands, why = self._candidates(rec)
@@ -722,6 +724,7 @@ class LeaseBook:
         granted: list[LeaseRecord],
         reserved: int,
         now: datetime,
+        unseen: int = 0,
     ) -> list[Resident] | None:
         """What would still have to be evicted for *rec* to fit on *where* once *released* are gone: ``[]`` for
         nothing, ``None`` when even that would not do.
@@ -736,7 +739,7 @@ class LeaseBook:
         own = sum(max(0, o.vram_mb - _need(o, state, granted, leaving)) for o in released if o.target == IN_PROCESS)
         # A released in-process lease's memory is in `own`: its tenant must not be credited with holding it too.
         claims = [o for o in granted if o.lease_id not in gone or o.target == IN_PROCESS]
-        short = _need(rec, state, claims, leaving) - (admissible or 0) - own
+        short = _need(rec, state, claims, leaving) - (admissible or 0) - own - unseen
         if short <= 0:
             return []
         if self._evict is None:
@@ -846,6 +849,28 @@ class LeaseBook:
         self._say(rec, f"waiting on {where.node}: {how}: asked {who} to yield{then}")
         return True
 
+    def _ending_helps(self, lease_id: str, now: datetime) -> bool:
+        """Whether ending this asked lease, with the others asked on its node, would still make room for its waiter.
+        False too while a yield there is settling: NVML may not show that memory yet (ADR-0005)."""
+        holder = self.leases[lease_id]
+        waiter = self.leases.get(self._preempt[lease_id])
+        state = self._nodes().get(holder.node)
+        if waiter is None or waiter.state != "queued" or state is None or state.ledger is None:
+            return False
+        freed = self._yielded_at.get(holder.node)
+        if freed and (now - freed).total_seconds() < self.config.admission_min_idle_s + self.config.evict_confirm_s:
+            return False
+        where = next((c for c in self._candidates(waiter)[0] if c.node == holder.node), None)
+        granted = self._granted()
+        asked = [o for o in granted if o.node == holder.node and o.lease_id in self._preempt]
+        if where is None:
+            return False
+        # A holder whose memory NVML ties to no tenant shows as somebody else's process: count that as possibly theirs,
+        # up to what is missing from their footprints, so a client that ignores the request is still ended.
+        unclaimed = sum(r.vram_mb for r in state.residents if r.source == ResidentSource.PROCESS and not r.tenant)
+        unseen = min(unclaimed, sum(_need(o, state, granted) for o in asked if o.target == IN_PROCESS))
+        return self._room_after(waiter, where, state, asked, granted, 0, now, unseen) is not None
+
     def _would_ask(
         self, rec: LeaseRecord, where: Candidate, picked: list[LeaseRecord], victims: list[Resident]
     ) -> None:
@@ -942,6 +967,7 @@ class LeaseBook:
         }
         wanted = _model_key(target_model(rec.target))
         mine = _rank(rec.priority)
+        pending = {s.id for s in self.config.services_on(where.node) if s.pending}
         eligible: list[Resident] = []
         freed_keys = {self._use_key(o) for o in released or () if o.node == where.node}
         for r in state.residents:
@@ -951,6 +977,7 @@ class LeaseBook:
             theirs = _rank(self._class_of(r))
             if (
                 r.source == ResidentSource.PROCESS  # no adapter to evict it
+                or r.service in pending  # iris sends it nothing until an operator approves it
                 or (r.tenant is not None and r.tenant == rec.tenant)  # the tenant's own: evicting it is self-defeating
                 # Nor stop the very server the lease is to call.
                 or (no_unload(r) and (r.service == where.service or not self._stoppable(r)))
@@ -1064,7 +1091,7 @@ class LeaseBook:
         rec.heartbeats += 1
         rec.last_heartbeat = now
         rec.expires_at = now + timedelta(seconds=rec.ttl_s)
-        if by := self._yield_by.get(rec.lease_id):
+        if (by := self._yield_by.get(rec.lease_id)) and by > now:
             rec.expires_at = min(rec.expires_at, by)
 
     def release(self, lease_id: str, rel: LeaseRelease) -> LeaseRecord | None:
@@ -1085,6 +1112,12 @@ class LeaseBook:
     def tick(self) -> None:
         """Advance time: grant what may now start, expire, drop and prune. The broker calls this every second."""
         now = self._clock()
+        # Who is past the grace is judged together, before any of them ends and leaves memory NVML still shows.
+        due = {lease_id for lease_id, by in self._yield_by.items() if by <= now}
+        ending = {lease_id for lease_id in due if self._ending_helps(lease_id, now)}
+        for lease_id in due - ending:  # still asked, but alive for as long as it heartbeats
+            holder = self.leases[lease_id]
+            holder.expires_at = holder.last_heartbeat + timedelta(seconds=holder.ttl_s)
         for rec in list(self.leases.values()):
             if rec.state == "queued":
                 if rec.deadline and rec.deadline <= now:
@@ -1095,7 +1128,7 @@ class LeaseBook:
                     and (now - rec.last_poll).total_seconds() > max(UNPOLLED_MIN_S, 2 * rec.wait_s)
                 ):
                     self._end(rec, "expired", now, reason="nobody polled the queued request")
-            elif rec.state == "granted" and (by := self._yield_by.get(rec.lease_id)) and by <= now:
+            elif rec.state == "granted" and rec.lease_id in ending:
                 why = f"preempted: did not yield within {self.config.yield_grace_s:g} s to a higher-priority lease"
                 self._reclaimed[rec.lease_id] = (now, why)
                 self._end(rec, "refused", now, reason=why, how="preempted")

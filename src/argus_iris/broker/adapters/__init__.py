@@ -5,18 +5,32 @@ Adapters only read; evicting and warming go through :mod:`argus_iris.broker.acti
 
 from __future__ import annotations
 
+import httpx
+
 from argus_iris.broker.adapters.base import Adapter, ModelReading, ServiceReading
 from argus_iris.broker.adapters.comfyui import ComfyUIAdapter
 from argus_iris.broker.adapters.external import ExternalAdapter
 from argus_iris.broker.adapters.http import ArgusHttpAdapter
 from argus_iris.broker.adapters.llamacpp import LlamaCppAdapter
 from argus_iris.broker.adapters.ollama import OllamaAdapter
-from argus_iris.broker.config import ServiceConfig
+from argus_iris.broker.config import RegisteredService, ServiceConfig
 
 __all__ = ["Adapter", "ModelReading", "ServiceReading", "build_adapter"]
 
 
+class PendingAdapter:
+    """A tenant's service no operator has approved (ADR-0025): iris sends it nothing."""
+
+    def __init__(self, service: RegisteredService) -> None:
+        self.service = service
+
+    async def read(self, client: httpx.AsyncClient) -> ServiceReading:
+        return ServiceReading(up=False, error="waiting for an operator to approve it: iris sends it nothing yet")
+
+
 def build_adapter(service: ServiceConfig) -> Adapter:
+    if isinstance(service, RegisteredService) and not service.approved:
+        return PendingAdapter(service)
     match service.adapter:
         case "comfyui":
             return ComfyUIAdapter(service)

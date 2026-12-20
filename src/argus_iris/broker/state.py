@@ -18,6 +18,7 @@ import httpx
 import structlog
 from argus_cortex import utc_now
 
+from argus_iris import agent_read
 from argus_iris.broker.adapters import ServiceReading, build_adapter
 from argus_iris.broker.config import BrokerConfig, NodeConfig, ServiceConfig, report_only
 from argus_iris.broker.directory import Directory, own_container_id
@@ -307,9 +308,27 @@ class Broker:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _fetch_snapshot(self, cfg: NodeConfig) -> tuple[NodeSnapshot | None, str | None]:
+    def _read_headers(self, name: str) -> dict[str, str]:
+        """The read token for node *name*'s agent (ADR-0024), sent only where the agent token may go (ADR-0015)."""
+        if not self.registry.agent_token_allowed(name):
+            return {}
+        token = os.environ.get(agent_read.READ_TOKEN_ENV, "").strip()
+        if not token and (agent_token := os.environ.get(self.config.agent_token_env, "")):
+            token = agent_read.read_token(agent_token)
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+    async def _fetch_snapshot(self, name: str, cfg: NodeConfig) -> tuple[NodeSnapshot | None, str | None]:
         try:
-            resp = await self._client.get(f"{cfg.agent_url}/snapshot")
+            headers = self._read_headers(name)
+            resp = await self._client.get(f"{cfg.agent_url}/snapshot", headers=headers)
+            if resp.status_code == 401:
+                how = (
+                    f"the broker's {self.config.agent_token_env} is not this agent's"
+                    if headers
+                    else f"the broker sends it none: set {self.config.agent_token_env} on the broker, and for a node "
+                    "added from Manage set IRIS_BROKER_URL on the agent so it announces itself"
+                )
+                return None, f"the agent wants a token (401): {how}"
             resp.raise_for_status()
             return NodeSnapshot.model_validate(resp.json()), None
         except Exception as exc:  # noqa: BLE001 - HTTP, JSON and validation failures all mean "agent unusable"
@@ -324,7 +343,7 @@ class Broker:
     async def _poll_node(self, name: str, cfg: NodeConfig) -> NodeState:
         services = self.config.services_on(name)
         snap_result, *readings = await asyncio.gather(
-            self._fetch_snapshot(cfg), *(self._adapters[s.id].read(self._client) for s in services)
+            self._fetch_snapshot(name, cfg), *(self._adapters[s.id].read(self._client) for s in services)
         )
         snapshot, error = snap_result
         # It may have been forgotten or moved during the await: an old host's containers must not place services.
@@ -425,6 +444,8 @@ class Broker:
         if not state.reachable:
             return  # no ledger this poll: keep the last verdict rather than flap
         held, pinned = self._held_on(state)
+        pending = {s.id for s in self.config.services_on(name) if s.pending}
+        held |= {r.id: r for r in state.residents if r.service in pending}  # admission cannot free these either
         crowded = room_for_services(
             state, self.config.nodes[name], self.config.services_on(name), held, self.peaks, pinned
         )

@@ -6,24 +6,34 @@ Report a vulnerability privately through GitHub's "Report a vulnerability" on th
 
 iris is for a trusted private network. Do not expose either port to the internet.
 
-**The agent (:9110) is root-equivalent on its host.** It has the Docker socket and the host PID namespace. Reads
-(`/snapshot`, `/metrics`, `/health`) need no token and list the host's containers. Container start, stop and restart
-need `IRIS_AGENT_TOKEN` and are off while it is unset. They apply only to containers in the agent's own
-`IRIS_AGENT_CONTAINERS`, or, where the host opts in with `IRIS_AGENT_MANAGE_LABEL`, to containers labelled
-`argus.iris.manage=true`. Neither the broker's config nor a registered manifest can widen that.
+**Traffic is plain HTTP.** Tokens cross the network unencrypted, so anyone who can watch it can take them. Use a
+network you trust, or put TLS in front (a reverse proxy, or a VPN such as WireGuard).
 
-**The broker (:8120).** Reads are open, except the peer lookup. Every route that changes something (leases, tenant
+**The agent (:9110) is root-equivalent on its host.** It has the Docker socket and the host PID namespace. `/health`
+and `/metrics` need no token, and `/metrics` names containers and GPU processes. `/snapshot` lists every container, and
+needs a token once `IRIS_AGENT_TOKEN` is set: the broker sends a read token derived from it, which can do nothing else
+(ADR-0024). Container start, stop and restart need `IRIS_AGENT_TOKEN` and are off while it is unset. They apply only to
+containers in the agent's own `IRIS_AGENT_CONTAINERS`, or, where the host opts in with `IRIS_AGENT_MANAGE_LABEL`, to
+containers labelled `argus.iris.manage=true`. Neither the broker's config nor a registered manifest can widen that.
+
+**The broker (:8120).** `/health`, `/nodes`, `/residents`, `/services`, `/leases`, `/queue`, `/events`, `/directory`,
+`/metrics` and the dashboard's files are open to anyone who reaches the port. `/config`, `/policy`, `/registry` and
+`/tenants` need the caller or the operator token (ADR-0024). Every route that changes something (leases, tenant
 registration, warm, evict) and the peer lookup need `ARGUS_GPU_BROKER_TOKEN`, and are refused (403)
-while it is unset (ADR-0013). The `/operator` routes, which change iris's own services and nodes and probe addresses
-from the broker, need a separate token, `IRIS_OPERATOR_TOKEN`, that callers never hold, and are closed while it is
-unset (ADR-0015). So does forgetting an announced node: its name is then free for another address, and the node's
-services and their admin tokens follow it (ADR-0020). Browser writes from other origins are refused.
+while it is unset (ADR-0013). The `/operator` routes, which change iris's own services and nodes, approve tenants and
+probe addresses from the broker, need a separate token, `IRIS_OPERATOR_TOKEN`, that callers never hold, and are closed
+while it is unset (ADR-0015). So does forgetting an announced node: its name is then free for another address, and the
+node's services and their admin tokens follow it (ADR-0020). Browser writes from other origins are refused.
+
+**Host names (ADR-0023).** Both answer only to IP addresses, `localhost`, single-label names and names under `.local`,
+`.lan`, `.internal`, `.home.arpa` or `.localhost`, so a web page cannot read them by rebinding its own name. List other
+names in `IRIS_ALLOWED_HOSTS`. Behind Home Assistant ingress (`IRIS_INGRESS`) the check runs only when that is set.
 
 **Two tokens.** Callers' and agents' tokens are separate, so a caller cannot act on containers directly. Announcing a
 node needs the agent token.
 
 **Registered services.** The broker never contacts a host a caller named: a service's address comes from the agent's
-inventory. A registered tenant's admin token goes only to that tenant's services and is stored in
+inventory. It sends a registered service nothing until an operator approves its address and paths (ADR-0025). A registered tenant's admin token goes only to that tenant's services and is stored in
 `$IRIS_STATE_DIR/registrations.json` with mode 0600. Callers share one token, so one can register under another
 tenant's name, but a manifest with other residents does not inherit the tokens sent before it. Agents share one too,
 so a node that announces itself gets no admin token until an operator approves it (ADR-0021).

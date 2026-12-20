@@ -151,6 +151,7 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       sha: ${{ steps.tag.outputs.sha }}
       final: ${{ steps.tag.outputs.final }}
+      cortex: ${{ steps.tag.outputs.cortex }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'repository_dispatch'
@@ -171,6 +172,10 @@ jobs:
           fi
           # An annotated tag lists its commit on the peeled ^{} line.
           sha=$(echo "$refs" | awk -v t="refs/tags/$tag" '$2 == t {l = $1} $2 == t "^{}" {p = $1} END {print p ? p : l}')
+          if ! echo "$CORTEX_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error::cortex version '$CORTEX_VERSION' is not X.Y.Z"; exit 1
+          fi
+          echo "cortex=$CORTEX_VERSION" >> "$GITHUB_OUTPUT"
           echo "Rebuilding $tag ($sha) for cortex $CORTEX_VERSION."
           { echo "tag=$tag"; echo "sha=$sha"; echo "final=true"; } >> "$GITHUB_OUTPUT"
 
@@ -223,6 +228,7 @@ jobs:
           # A dispatch rebuilds an unchanged context, so a cached install layer
           # would keep the old argus-cortex.
           no-cache: ${{ github.event_name == 'repository_dispatch' }}
+          build-args: CORTEX_VERSION=${{ needs.release-tag.outputs.cortex }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: The pushed image serves both architectures

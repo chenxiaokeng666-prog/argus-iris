@@ -133,6 +133,7 @@ def test_a_stale_registry_read_neither_drops_a_new_node_nor_overwrites_newer_dat
             "const renderNode = renderRegistry, renderSummary = renderRegistry, scheduleRegistry = () => {};",
             "const fetch = (p) => new Promise((ok) => pending.push((names) => ok({ ok: true,",
             "  json: async () => (p === 'registry' ? { nodes: names.map((name) => ({ name })) } : names) })));",
+            "const readRegistry = async () => (await fetch('registry')).json();",
             body,
             "const handlers = {",
             handler,
@@ -172,6 +173,7 @@ def test_forgetting_the_last_node_clears_the_summary() -> None:
             "const renderSummary = () => summaries.push([...nodes.keys()]);",
             "let emptyShown = 0; const showNoNodes = () => emptyShown++;",
             "const fetch = async (p) => ({ ok: true, json: async () => (p === 'registry' ? { nodes: [] } : []) });",
+            "const readRegistry = async () => (await fetch('registry')).json();",
             body,
             "loadRegistry().then(() => console.log(JSON.stringify({ nodes: [...nodes.keys()], summaries, emptyShown })));",
         ]
@@ -324,7 +326,7 @@ def test_a_pasted_urls_path_is_kept(adapter: str, pasted: str, base_url: str, he
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run pair.js's refresh")
-def test_pair_refresh_still_renders_when_registry_is_an_error() -> None:
+def test_pair_refresh_still_renders_when_nodes_is_an_error() -> None:
     src = (resources.files("argus_iris") / "ui" / "pair.js").read_text()
     script = "\n".join(
         [
@@ -374,3 +376,37 @@ def test_pasting_an_ollama_url_keeps_the_base_path() -> None:
     )
     out = json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout)
     assert out == {"base": "/ollama", "health": "/ollama"}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run pair.js's command")
+def test_the_pair_command_publishes_the_agent_on_one_address_only() -> None:
+    src = (resources.files("argus_iris") / "ui" / "pair.js").read_text()
+    script = "\n".join(
+        [
+            _js_function(src, "function pairCommand"),
+            "console.log(JSON.stringify([pairCommand({ address: '192.168.1.20', version: '' }),",
+            "  pairCommand({ address: '', version: '' })]));",
+        ]
+    )
+    filled, blank = json.loads(
+        subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+    )
+    assert "-p 192.168.1.20:9110:9110 " in filled
+    assert "-p GPU-MACHINE-ADDRESS:9110:9110 " in blank and "-p 9110:9110" not in blank
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's registry read")
+@pytest.mark.parametrize(("held", "sent"), [({"caller": "c"}, ["Bearer c"]), ({}, [None])])
+def test_the_registry_is_read_with_whichever_token_the_tab_holds(held: dict, sent: list) -> None:
+    src = (resources.files("argus_iris") / "ui" / "app.js").read_text()
+    script = "\n".join(
+        [
+            f"const held = {json.dumps(held)}; const getToken = (k) => held[k] ?? null; const api = (p) => p;",
+            "const sent = [];",
+            "const fetch = async (p, init) => { if (p === 'registry') sent.push(init?.headers?.Authorization ?? null);",
+            "  return { ok: true, status: 200, json: async () => ({}) }; };",
+            src[src.index("async function readRegistry") : src.index("\n// The Suite view:")],
+            "readRegistry().then(() => console.log(JSON.stringify(sent)));",
+        ]
+    )
+    assert json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout) == sent

@@ -38,6 +38,7 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   `registry.py` (self-registration), `directory.py` (service directory), `caller_token.py` (a standalone broker's
   generated caller and operator tokens, ADR-0014, and the agent token made for a pairing command, ADR-0019), `probe.py` (can the broker reach an address, and what to try;
   ADR-0015), `advertise.py` (zeroconf, `IRIS_ZEROCONF`, the `[zeroconf]` extra; ADR-0018). Operator-added services and nodes live in `registry.py` (ADR-0015).
+- `guards.py` (Host check, body cap; ADR-0023) and `agent_read.py` (the derived `/snapshot` token; ADR-0024), shared by broker and agent.
 - `server/app.py` — the broker API (`[server]` extra, `argus-iris serve`, :8120).
 - `ui/` — the dashboard at `/ui/`: plain HTML and ES modules, no build step, shipped in the wheel. It is a thin
   client over the broker's routes and never computes what the broker decides. `brand/` (from argus-cortex
@@ -75,6 +76,7 @@ Run one test: `uv run --no-sync pytest tests/test_x.py::test_name -q`.
 
 ## Conventions & gotchas
 
+- **Changed a dependency? `make lock`** re-pins `requirements-image.txt`, which is all the image installs.
 - **Versioning is git-tag-derived** (`hatch-vcs`). Never hand-edit a version; `src/argus_iris/_version.py` is generated (gitignored). Tag `vX.Y.Z` to release.
 - **Any endpoint that does something is a boundary.** There's no auth by default — treat reaching the port as host access. Gate state-changing routes behind the shared read-only / origin guards, and fence any caller-supplied path under a configured root.
 - Wire schemas (if any) are checked in and verified in CI — regenerate and commit when the types change, don't let the committed copy drift.

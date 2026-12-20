@@ -78,6 +78,11 @@ class ServiceConfig(BaseModel):
             raise ValueError(f"{self.id}: evict_by needs adapter: external or llama-cpp, and a container")
         return self
 
+    @property
+    def pending(self) -> bool:
+        """Waiting for an operator's approval (ADR-0025): not placed on, evicted or acted on."""
+        return False
+
     def answers(self, target: str | None) -> bool:
         """A lease for service target *target* may be placed on this service."""
         return target is not None and target in (self.id, self.adapter, *self.serves)
@@ -107,7 +112,12 @@ class RegisteredService(ServiceConfig):
     tenant: str
     resident: str  # the manifest resident's name
     managed: bool | None = None  # the node's agent would start or restart its container; None: agent does not say
+    approved: bool = False  # an operator let iris send it requests, at this address and on these paths (ADR-0025)
     _token: str | None = PrivateAttr(default=None)
+
+    @property
+    def pending(self) -> bool:
+        return not self.approved
 
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"} if self._token else {}
