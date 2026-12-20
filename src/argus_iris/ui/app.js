@@ -52,7 +52,8 @@ const noRows = (cols, text) => [el("tr", {}, el("td", { colSpan: cols, class: "n
 function labelCells(table) {
   const heads = [...table.tHead.rows[0].cells].map((th) => th.textContent.trim());
   for (const row of table.tBodies[0].rows) {
-    [...row.cells].forEach((td, i) => { if (td.colSpan === 1 && heads[i]) td.dataset.label = heads[i]; });
+    // A button names itself: a card prints no "Actions:" before it, or before an empty cell whose button is hidden.
+    [...row.cells].forEach((td, i) => { if (td.colSpan === 1 && heads[i] && heads[i] !== "Actions") td.dataset.label = heads[i]; });
   }
 }
 function fill(tbody, rows) {
@@ -167,23 +168,26 @@ function renderResidents(node, state) {
     const slot = slotFor(state.name, r.service);
     const idle = r.idle_s == null ? null : r.idle_s + age;
     const modelState = r.detail?.model_state;
+    // "gpu" is loaded, the ordinary case: it reads busy or idle like any other resident.
     let st = r.busy ? "busy" : "idle";
-    if (modelState && modelState !== "loaded") st = modelState;
+    if (modelState === "cpu") st = "on CPU";
+    else if (modelState === "unloaded") st = "unloaded";
     const left = r.expires_at ? -since(r.expires_at) : null;
     const exp = left == null ? "" : left > 365 * 86400 ? " · pinned" : ` · expires ${dur(left)}`;
     const pol = policyText(r.policy);
+    const tenantNote = r.tenant ? `tenant ${r.tenant}: its own leases count this memory as theirs` : null;
     return el("tr", {},
       el("td", {}, el("span", { class: "sw", style: { "--c": colourVar(slot) }, "aria-hidden": "true" }), r.service),
       el("td", { text: r.model ?? "–" }),
-      el("td", { class: "meta", title: r.tenant ? `tenant ${r.tenant}: its own leases count this memory as theirs` : null },
-        r.tenant && r.tenant !== r.service ? `${r.source} · ${r.tenant}` : r.source),
+      el("td", { class: "meta", title: tenantNote },
+        r.tenant && r.tenant !== r.service ? `${r.source} · ${r.tenant}` : r.source, tenantNote ? touchHint(tenantNote) : null),
       el("td", { class: "num", text: gb(r.vram_mb) }),
       el("td", { class: "num", "data-idle": idle ?? "", "data-at": Date.now(), text: dur(idle) }),
       el("td", { class: `state ${r.busy ? "busy" : ""}`, title: r.policy?.note ?? null }, st + exp,
         pol ? el("span", { class: `svc-err ${r.policy.enforce ? "" : "would"}`, text: pol }) : null,
         r.policy?.note && !pol?.includes(r.policy.note) ? touchHint(r.policy.note) : null),
       evictCell(r));
-  }) : noRows(7, "Nothing loaded on this GPU right now."));
+  }) : noRows(7, state.reachable ? "Nothing loaded on this GPU right now." : "Not known while the agent is unreachable."));
 }
 
 // What the residency policy says: pinned, when idle-kill is due, what iris does next ("would" while not enforced).
@@ -232,6 +236,8 @@ function warmCell(id) {
 const warmHint = (c) => [c.container && `starts ${c.container} if it is down${c.managed === false ? " (if its agent allows it)" : ""}`,
   c.warm_path && `then calls ${c.warm_path}`].filter(Boolean).join(", ");
 
+const CROWDED = "the rest is held by what iris cannot evict: pinned models, processes it does not manage, leftovers of unloaded ones";
+
 function renderServices(node, state) {
   const tbody = $("table.services tbody", node);
   fill(tbody, state.services.length ? state.services.map((s) => {
@@ -239,7 +245,8 @@ function renderServices(node, state) {
     const q = s.queue_running == null && s.queue_pending == null ? "–" : `${s.queue_running ?? 0} / ${s.queue_pending ?? 0}`;
     const status = el("td", {}, el("span", { class: s.up ? "status-up" : "status-down", text: s.up ? "up" : "down" }),
       s.error ? el("span", { class: "svc-err", text: s.error }) : null,
-      s.crowded_out ? el("span", { class: "svc-err alert", title: "pins, unmanaged processes and unloaded residues: nothing iris can evict", text: `needs ${gb(s.need_mb)}, only ${gb(s.room_mb)} can ever be free` }) : null);
+      s.crowded_out ? el("span", { class: "svc-err alert", title: CROWDED, text: `needs ${gb(s.need_mb)}, only ${gb(s.room_mb)} can ever be free` }) : null,
+      s.crowded_out ? touchHint(CROWDED) : null);
     return el("tr", {},
       el("td", {}, s.id, c?.origin === "tenant" ? el("span", { class: "sub", text: `registered by ${c.tenant}` }) : null),
       el("td", { class: "meta", text: s.adapter }), status,
@@ -355,8 +362,10 @@ function renderLeases(name) {
       ? [`no GPU activity for ${dur(since(l.active_at ?? l.granted_at))}`, l.yield_requested && "asked to yield"]
         .filter(Boolean).join(" · ")
       : null;
-    const why = [l.reason, l.caller && `caller ${l.caller}`, l.admissible_mb != null && `${gb(l.admissible_mb)} admissible at grant`]
-      .filter(Boolean).join(" · ");
+    const room = l.admissible_mb != null && `${gb(l.admissible_mb)} admissible at grant`;
+    const why = [l.reason, l.caller && `caller ${l.caller}`, room].filter(Boolean).join(" · ");
+    // What the row does not already print: the caller is under the tenant, and a queued lease prints its reason.
+    const unsaid = [l.state !== "queued" && l.reason, room].filter(Boolean).join(" · ");
     // Size: weights the service keeps after the lease vs the working set held only while it runs, and what the
     // caller says it really peaked at (heartbeats), so a manifest that over- or under-asks shows.
     const split = l.model_mb ? `${gb(l.model_mb)} model · ${gb(l.vram_mb - l.model_mb)} work` : null;
@@ -376,7 +385,8 @@ function renderLeases(name) {
         stall ? el("span", { class: "svc-err", text: stall }) : null,
         l.state === "queued" && l.position != null ? el("span", { class: "svc-err", text: `#${l.position + 1} in queue` }) : null,
         // A queued lease says what it waits for (evicting X, waiting for N MB): the point of looking at the queue.
-        l.state === "queued" && l.reason ? el("span", { class: "svc-err", text: l.reason }) : null));
+        l.state === "queued" && l.reason ? el("span", { class: "svc-err", text: l.reason }) : null,
+        unsaid ? touchHint(unsaid) : null));
   }) : noRows(7, "No leases. A job that asks iris for GPU memory before it starts shows up here."));
   renderSummary();
 }
@@ -448,6 +458,10 @@ function renderAgents() {
 const nodeOrigin = (name) => registry?.nodes?.find((n) => n.name === name)?.origin;
 const serviceState = (s) => nodes.get(s.node)?.services.find((x) => x.id === s.id);
 
+const NO_CONTAINERS = "the agent has not listed its containers (unreachable, or older than this broker)";
+const APPROVE_HINT = "let its services have their tenants' admin tokens";
+const FORGET_TENANT_HINT = "drop its registration and services now; a running client registers again on its next renewal";
+
 function renderRegistry() {
   if (!services || !registry) return;
   const cnt = $("#count-services");
@@ -459,7 +473,7 @@ function renderRegistry() {
     const origin = s.origin === "tenant"
       ? el("td", {}, el("span", { class: "chip tenant", text: "registered" }),
         el("span", { class: "sub", text: s.tenant }), s.lapsed ? el("span", { class: "svc-err alert", text: "lapsed: kept while its container exists" }) : null)
-      : el("td", {}, el("span", { class: "chip", text: "config" }));
+      : el("td", {}, el("span", { class: "chip", text: s.origin === "operator" ? "added here" : "config" }));
     const status = st
       ? el("td", {}, el("span", { class: st.up ? "status-up" : "status-down", text: st.up ? "up" : "down" }),
         st.crowded_out ? el("span", { class: "svc-err alert", text: `crowded out: needs ${gb(st.need_mb)}` }) : null)
@@ -476,15 +490,14 @@ function renderRegistry() {
       status,
       el("td", { class: "meta" }, s.adapter, ...control.map((t) => el("span", { class: "sub", text: t }))),
       warmCell(s.id));
-  }) : noRows(7, "no services yet"));
+  }) : noRows(7, "No services yet. List one in iris.yaml, or add one on the Manage tab."));
 
   fill($("table.tenants tbody"), registry.tenants.length ? registry.tenants.map((t) => {
     const cell = el("td", { class: "actions" });
-    const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget",
-      title: "drop its registration and services now; a running client registers again on its next renewal" });
+    const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget", title: FORGET_TENANT_HINT });
     btn.addEventListener("click", () => forget(`tenants/${encodeURIComponent(t.tenant)}?purge=true`, `tenant:${t.tenant}`, btn, cell,
       `Forget ${t.tenant}?`, `Its registration and the ${t.placements.filter((p) => p.service).length} service(s) it brought go now. If it is still running it registers again within five minutes.`));
-    cell.append(btn);
+    cell.append(btn, touchHint(btn.title));
     return el("tr", {},
       el("td", {}, t.tenant, t.repo ? el("span", { class: "sub", text: t.repo }) : null),
       el("td", {}, t.placements.length
@@ -499,15 +512,17 @@ function renderRegistry() {
       cell);
   }) : noRows(5, "No tenant has registered yet. Services register when their cortex client starts, or with their first lease."));
 
-  fill($("table.node-list tbody"), registry.nodes.map((n) => {
+  fill($("table.node-list tbody"), registry.nodes.length ? registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
     if (n.origin === "agent") {
       if (n.approved === false) {
         // For the address on this row: the broker refuses if another agent has taken the name since (ADR-0021).
         const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
-          title: "let its services have their tenants' admin tokens" });
+          title: APPROVE_HINT });
         ok.addEventListener("click", () => approveNode(n, ok, cell));
-        cell.append(ok);
+        const hint = touchHint(APPROVE_HINT);
+        hint.dataset.needs = "operator"; // hidden with its button (app.css)
+        cell.append(ok, hint);
       }
       // The operator's: a forgotten name is free for any agent to announce elsewhere (ADR-0020).
       const btn = el("button", { type: "button", class: "btn ghost small", "data-needs": "operator", text: "Forget" });
@@ -521,13 +536,15 @@ function renderRegistry() {
     const st = nodes.get(n.name);
     return el("tr", {},
       el("td", {}, n.name, st?.gpu ? el("span", { class: "sub", text: st.gpu.name }) : null),
-      el("td", {}, el("span", { class: n.origin === "agent" ? "chip tenant" : "chip", text: n.origin === "agent" ? "announced" : "config" })),
+      el("td", {}, el("span", { class: n.origin === "agent" ? "chip tenant" : "chip",
+        text: { agent: "announced", operator: "added here" }[n.origin] ?? "config" })),
       el("td", {}, el("code", { text: n.agent_url }),
         st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null,
         n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null),
-      el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null ? "the agent does not list containers (older than this broker?)" : null }),
+      el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null ? NO_CONTAINERS : null },
+        n.containers == null ? touchHint(NO_CONTAINERS) : null),
       cell);
-  }));
+  }) : noRows(5, "No GPU hosts yet. Add one on the Connect tab."));
 }
 
 // The Suite view: one row per labelled service, healthiest problems first so a failing one is at the top.
@@ -550,8 +567,8 @@ function renderSuite() {
     return el("tr", {},
       el("td", {}, e.peer, e.origin === "config" ? el("span", { class: "sub", text: "from the broker config" }) : null),
       el("td", {}, e.service ?? el("span", { class: "meta", text: "–" }),
-        h?.version ? el("span", { class: "sub", text: `v${h.version}${h.contract ? "" : " (off contract)"}` })
-          : h && !h.contract ? el("span", { class: "sub", text: "no ServiceHealth body" }) : null),
+        h?.version ? el("span", { class: "sub", text: `v${h.version}${h.contract ? "" : " (not the Argus health format)"}` })
+          : h && !h.contract ? el("span", { class: "sub", text: "no version or health details" }) : null),
       el("td", { text: e.node ?? "–" }),
       el("td", {}, e.url ? el("code", { text: e.url }) : el("span", { class: "svc-err alert", text: e.reason ?? "not reachable" }),
         e.container ? el("span", { class: "sub", text: `container ${e.container}` }) : null),
@@ -849,6 +866,8 @@ async function boot() {
     setBrokerToken(h.operator_token, "operator");
     renderSnippets();
     $("#report-only").hidden = !h.report_only;
+    $("#report-note").hidden = !h.report_only;
+    $("#report-note").textContent = `report-only: ${$("#report-only").title}`;
     document.body.toggleAttribute("data-report-only", Boolean(h.report_only)); // warm and evict answer 403: no buttons
     // No node in the config: the first one comes from an agent announcing itself, which may never happen. Say how.
     if (!order.length) showNoNodes();
@@ -856,6 +875,7 @@ async function boot() {
     mode.textContent = c.admission === "enforce" ? "admission · enforce" : "observe-only";
     mode.dataset.mode = c.admission;
     mode.title = c.admission === "enforce" ? "admission enforced: leases queue, spill and evict" : "observe-only: every lease is granted, and whether it would have fit is recorded";
+    $("#mode-note").textContent = mode.title;
   } catch (e) {
     $("#placeholder")?.replaceChildren(`Could not reach the broker: ${e}`);
   }

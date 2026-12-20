@@ -5,6 +5,7 @@
 .manage-head h2 { margin: 0; }
 .manage-actions { white-space: nowrap; text-align: end; }
 .manage-actions .btn + .btn { margin-inline-start: .35rem; }
+@container (width < 34rem) { .manage-actions { text-align: start; } }
 .btn.danger-text { color: var(--dh-danger-ink); }
 #manage-status:empty { display: none; }
 
