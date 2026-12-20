@@ -4,6 +4,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Fixed
+
+- Resuming (or forgetting) a queued lease no longer drops its eviction from the book while the eviction is still
+  running. A lease for the model being unloaded was granted as if it were loaded, and could not fit once it was gone.
+
 ## [0.6.0] - not yet released
 
 ### Security: read before upgrading

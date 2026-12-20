@@ -699,9 +699,9 @@ def test_an_evict_callback_that_raises_does_not_block_the_lease():
     assert w.book._evicting == {rec.lease_id: {"rtx4060/ollama-rtx4060/old:7b"}}
 
 
-def test_resuming_a_lease_mid_eviction_drops_its_plan():
-    """A resume grants at once (the work is running): the eviction planned for the queued record is no longer for
-    anybody, and its residents must not stay out of other leases' reach until the eviction task ends."""
+def test_resuming_a_lease_mid_eviction_keeps_its_plan_until_the_evictor_reports():
+    """A resume grants at once (the work is running), but the eviction already started goes on: its residents do not
+    count as loaded until the evictor reports back."""
     w = World()
     w.nodes["rtx4060"] = node("rtx4060", 1000, [res("rtx4060", "ollama-rtx4060", 3000, model="old:7b", idle=900)])
     w.nodes["gtx1070"] = node("gtx1070", 0)
@@ -709,6 +709,7 @@ def test_resuming_a_lease_mid_eviction_drops_its_plan():
     assert rec.lease_id in w.book._evicting
     back = w.ask(target="ollama:qwen3:8b", vram_mb=4000, resume=rec.lease_id)
     assert back.state == "granted"
-    assert w.book._evicting == {} and w.book._leaving() == set()
+    assert w.book._leaving() == {"rtx4060/ollama-rtx4060/old:7b"}
     w.book.evictions_done(rec.lease_id, failed=[], confirmed=["rtx4060/ollama-rtx4060/old:7b"])  # the task ends
+    assert w.book._evicting == {}
     assert dict(w.book.evictions) == {("rtx4060", "confirmed"): 1}

@@ -507,9 +507,6 @@ class LeaseBook:
         if rec is not None and rec.state == "granted":
             self._beat(rec, now)
             return rec
-        # A queued record being replaced may have an eviction plan in flight: the work is running, so the plan is no
-        # longer for anybody, and its residents must not stay out of every other lease's reach until the task ends.
-        self._evicting.pop(req.resume, None)
         rec = self._record(req, req.resume, now, resumed=True, not_before=None, deadline=None)
         cands, why = self._candidates(rec)  # the work is already running: account for it where it is likeliest
         self._grant(rec, now, cands[0] if cands else None, why=why)
@@ -532,7 +529,9 @@ class LeaseBook:
         return [o for o in self.leases.values() if o.state == "granted"]
 
     def _leaving(self) -> set[str]:
-        """Ids of the residents being evicted for a queued lease."""
+        """Ids of the residents being evicted. A plan stays here until :meth:`evictions_done`, even when its lease is
+        resumed or forgotten meanwhile: the evictor may be unloading one of them right now, and a lease granted against
+        that model would have to load it again."""
         return set().union(*self._evicting.values())
 
     def _grant(self, rec: LeaseRecord, now: datetime, where: Candidate | None, *, why: str | None = None) -> None:
@@ -1258,7 +1257,6 @@ class LeaseBook:
     def _forget(self, rec: LeaseRecord, now: datetime) -> None:
         self.leases.pop(rec.lease_id, None)
         self._services.pop(rec.lease_id, None)
-        self._evicting.pop(rec.lease_id, None)
         self._constraints.pop(rec.lease_id, None)
         self._owner[rec.lease_id] = (rec.tenant, now)
         self._would = {pair for pair in self._would if rec.lease_id not in pair}
