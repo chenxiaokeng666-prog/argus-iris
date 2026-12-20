@@ -237,3 +237,38 @@ async def test_the_server_is_not_stopped_to_make_room_for_its_own_lease(adapter)
     broker = await enforcing(World(), adapter)
     assert lease(broker, f"{adapter}:other", vram_mb=7500).state == "queued"
     assert broker.leases._evicting == {}
+
+
+@pytest.mark.parametrize("adapter", ENGINES)
+async def test_a_lease_goes_to_the_server_that_serves_its_model(adapter):
+    """Two servers on a node, one model each: the busier one still gets the lease naming its model."""
+    other = "meta-llama/Llama-3.1-8B"
+    world = World()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "other" and request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": other}]})
+        return world.handler(request)
+
+    second = svc(adapter, id="llm2", base_url="http://other:8000", container="llm2")
+    config = BrokerConfig.model_validate(
+        {"nodes": {"gpu0": {"agent_url": "http://agent:9110"}}, "services": [svc(adapter), second]}
+    )
+    broker = Broker(config, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+    await broker.poll_once()
+    first = lease(broker, f"{adapter}:{other}")
+    assert first.base_url == "http://other:8000"
+    assert lease(broker, f"{adapter}:{other}").base_url == "http://other:8000"  # loaded, but still the only one
+    assert lease(broker, f"{adapter}:{MODEL}").base_url == "http://llm:8000"
+
+
+@pytest.mark.parametrize(("sleep_level", "calls"), [(1, []), (None, ["http://agent:9110/containers/llm/stop"])])
+async def test_unload_after_does_not_stop_a_sleeping_vllm(sleep_level, calls, monkeypatch):
+    monkeypatch.setenv("IRIS_AGENT_TOKEN", "t")
+    monkeypatch.setattr("argus_iris.broker.actions.EVICT_POLL_S", 0.01)
+    rule = {"match": {"resident": "gpu0/llm"}, "idle_kill": 60, "unload_after": 60, "enforce": True}
+    world = World()
+    world.sleep_level = sleep_level  # awake, it is idle-killed: the rule does reach it
+    broker = await broker_for(world, "vllm", Policy.model_validate({"residents": [rule]}), evict_by="stop")
+    await broker.residency.step()
+    assert world.calls == calls

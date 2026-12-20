@@ -1,7 +1,7 @@
 """vLLM and SGLang: the model each serves and whether it is working. Read only.
 
 ``GET /v1/models`` names what the server serves, LoRA adapters included. The server is one resident; ``detail.models``
-names them. iris has no unload route for either, so it frees their memory only by stopping the container
+names them, and they are all a lease naming a model can be placed here for. iris has no unload route for either, so it frees their memory only by stopping the container
 (``evict_by: stop``). Both can release VRAM while running (vLLM ``POST /sleep``, SGLang
 ``/release_memory_occupation``), but then they serve nothing until told to wake, their clients talk to them directly
 and nothing would do that for those clients, so iris never calls either.
@@ -65,6 +65,7 @@ class _OpenAIServerAdapter:
             busy=bool(work.unknown) or work.running + work.pending > 0,
             queue_running=work.running,
             queue_pending=work.pending,
+            available=models,  # it can load no other: a lease naming one goes only to a server that serves it
             detail={
                 "models": [] if work.asleep else models,
                 "sleeping": models if work.asleep else [],

@@ -107,7 +107,7 @@ services:
 `base_url` is the server's root, without `/v1`. With `--api-key`, set `token_env` to the name of a variable holding
 the key. Set `container`, as for any service: without it the memory shows as a `pid-<pid>` process. Each server is one
 resident, and `detail.models` names what it serves, LoRA adapters included. A lease may name one
-(`vllm:Qwen/Qwen3-8B`).
+(`vllm:Qwen/Qwen3-8B`): it is placed only on a server that serves that model, unless none does.
 
 | | vLLM | SGLang |
 |---|---|---|
@@ -128,7 +128,7 @@ iris reports the server and never evicts it. Both servers can release VRAM while
   other development routes, and `--api-key` does not cover them. SGLang's need an admin API key.
 
 If something else puts a vLLM to sleep with its weights off the GPU, iris shows the resident as `cpu`, with the model
-under `detail.sleeping`, and leaves it alone. iris does not wake it, so a lease on it is still granted and its requests
+under `detail.sleeping`, and leaves it alone: neither idle-kill (`unload_after` included) nor admission stops it. iris does not wake it, so a lease on it is still granted and its requests
 wait until you do. SGLang has no route that says it has released its memory, so it shows as loaded.
 
 Neither adapter has been tried against a real server yet. Their requests and replies follow the source of vLLM v0.35.0

@@ -194,7 +194,9 @@ class Residency:
         if state == "cpu":
             # Evicted to the CPU: warm in host RAM, and what it still holds on the GPU is the price of that. A
             # restart would throw the warm copy away, so only once the service has unloaded it fully.
-            if rule.unload_after is not None and rule.idle_kill is not None and idle is not None:
+            # Not a server iris has no unload route for: something else put it to sleep, and here "unload" would be
+            # a container stop.
+            if not fixed and rule.unload_after is not None and rule.idle_kill is not None and idle is not None:
                 left_s = rule.idle_kill + rule.unload_after - idle
                 if left_s <= 0:
                     return "unload", "on the CPU past unload_after: unload fully"
