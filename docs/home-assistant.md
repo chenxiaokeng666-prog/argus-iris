@@ -108,7 +108,9 @@ it ([operating.md "Tokens"](operating.md#tokens)). Put it in `secrets.yaml`, wit
 iris_bearer: "Bearer PASTE-THE-CALLER-TOKEN-HERE"
 ```
 
-Then in `configuration.yaml`:
+Then in `configuration.yaml`. These send the token to the broker's address. Keep `http://` only when nobody else can
+observe the link (the broker on the same machine, or a private network you control). Otherwise put a TLS reverse proxy
+in front of the broker and use its `https://` URL.
 
 ```yaml
 rest_command:
