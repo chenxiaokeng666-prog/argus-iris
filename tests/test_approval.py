@@ -150,7 +150,7 @@ def test_the_broker_reads_agents_with_the_read_token_never_the_agent_token(env, 
 
 
 def test_the_staging_deploy_derives_the_same_read_token() -> None:
-    script = (Path(__file__).parents[1] / ".octopus/scripts/deploy-broker.sh").read_text()
+    script = (Path(__file__).parents[1] / "scripts/deploy/deploy-broker.sh").read_text()
     code = script.split("IRIS_AGENT_READ_TOKEN=$(python3 -c '", 1)[1].split("')\n", 1)[0]
     out = subprocess.run(
         [sys.executable, "-c", code], env={"IRIS_AGENT_TOKEN": "agent-tok"}, capture_output=True, text=True, check=True

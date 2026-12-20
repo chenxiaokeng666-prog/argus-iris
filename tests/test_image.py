@@ -60,7 +60,7 @@ def test_brokers_do_not_override_the_image_user() -> None:
 def test_the_staging_broker_publishes_only_on_loopback() -> None:
     spec = _compose("broker.staging.compose.yaml")["argus-iris-staging"]
     assert spec["ports"] == ["127.0.0.1:${IRIS_STAGING_PORT:-8121}:8120"]
-    verify = (ROOT / ".octopus" / "scripts" / "verify.sh").read_text()
+    verify = (ROOT / "scripts" / "deploy" / "verify.sh").read_text()
     assert 'if [ "$env_name" = staging ]; then url="http://127.0.0.1:$port"' in verify
 
 

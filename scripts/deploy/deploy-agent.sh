@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploy iris-agent on this host and wait until it serves this release (#65). Octopus runs it on every `iris-agent`
 # target, one at a time.
-#   IRIS_TAG=0.2.3 IRIS_AGENT_NODE=rtx3090 .octopus/scripts/deploy-agent.sh
+#   IRIS_TAG=0.2.3 IRIS_AGENT_NODE=rtx3090 scripts/deploy/deploy-agent.sh
 # shellcheck source=lib.sh source-path=SCRIPTDIR
 source "$(dirname "$0")/lib.sh"
 

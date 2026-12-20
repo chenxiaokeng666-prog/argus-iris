@@ -2,7 +2,7 @@
 # Write the broker's next config and policy, validate them with the release's own image, and decide whether the
 # change needs a person to approve it (#65). Nothing running changes: deploy-broker.sh swaps the files in.
 #   IRIS_ENV=production IRIS_TAG=0.2.3 IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" \
-#     .octopus/scripts/render-config.sh
+#     scripts/deploy/render-config.sh
 # Octopus passes IRIS_CONFIG_B64 and IRIS_POLICY_B64 (base64 of each file) instead of the *_BODY pair.
 # Output variables: NeedsApproval (True/False) and ApprovalReasons.
 # shellcheck source=lib.sh source-path=SCRIPTDIR
