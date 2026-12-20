@@ -137,7 +137,7 @@ def deploy(tmp_path: Path):
             "REPO_DIR": str(ROOT),
             **tokens,
         }
-        subprocess.run(["bash", str(ROOT / ".octopus/scripts/deploy-broker.sh")], env=env, check=True)
+        subprocess.run(["bash", str(ROOT / "scripts/deploy/deploy-broker.sh")], env=env, check=True)
         return log.read_text()
 
     return run, root / "secrets" / "broker.env"

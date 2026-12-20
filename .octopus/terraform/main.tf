@@ -67,7 +67,7 @@ resource "octopusdeploy_docker_container_registry" "ghcr" {
   password = var.github_token
 }
 
-# The deploy files (compose files, .octopus/scripts) at the same version: a release tag's source archive.
+# The deploy files (compose files, scripts/deploy) at the same version: a release tag's source archive.
 resource "octopusdeploy_github_repository_feed" "github" {
   space_id = local.space_id
   name     = "GitHub releases"

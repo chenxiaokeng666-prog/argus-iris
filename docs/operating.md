@@ -73,7 +73,7 @@ when advertising fails, the broker logs `zeroconf_not_advertised` with the reaso
 0.3.0 moved the image from root to uid 8120 (group `argus`). Upgrading a broker from 0.2.x, in this order:
 
 1. **Make the config readable by group 8120.** The broker must be able to read `iris.yaml` and `policy.yaml`:
-   `chgrp 8120` them and keep mode 640. If you deploy with the scripts in `.octopus/scripts/`, use 0.5.0 or later,
+   `chgrp 8120` them and keep mode 640. If you deploy with the scripts in `scripts/deploy/`, use 0.5.0 or later,
    which does this itself; earlier render steps wrote `root:root` and failed with
    `Permission denied: '/cfg/iris.yaml.next'`.
 2. **Stop the old broker, then chown its state volume, then start the new one.** Changing the volume while 0.2.x still
@@ -90,15 +90,15 @@ when advertising fails, the broker logs `zeroconf_not_advertised` with the reaso
 
 ### Deploying a fleet by hand
 
-A fleet needs no deploy tool. The scripts in [.octopus/scripts/](../.octopus/scripts/) read plain environment variables,
+A fleet needs no deploy tool. The scripts in [scripts/deploy/](../scripts/deploy/) read plain environment variables,
 so they run the same from a shell as from Octopus. On the broker host, from a checkout of the release you deploy:
 
 ```bash
 export IRIS_ENV=production IRIS_TAG=0.5.0 HOST_IP=<the LAN address services bind to>
 # Writes {iris,policy}.yaml.next in the deploy directory (IRIS_DEPLOY_ROOT) and checks them with the release's own image.
-IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E .octopus/scripts/render-config.sh
+IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E scripts/deploy/render-config.sh
 # Swaps the files in and restarts the broker only when something changed.
-sudo -E .octopus/scripts/deploy-broker.sh
+sudo -E scripts/deploy/deploy-broker.sh
 ```
 
 `render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
@@ -108,7 +108,7 @@ given stay in that file as they are: to remove one, delete its line and restart 
 
 ```bash
 IRIS_TAG=0.5.0 IRIS_AGENT_NODE=<node name in iris.yaml> HOST_IP=<LAN address> IRIS_BROKER_URL=http://<broker>:8120 \
-  IRIS_AGENT_TOKEN=<agent token> .octopus/scripts/deploy-agent.sh
+  IRIS_AGENT_TOKEN=<agent token> scripts/deploy/deploy-agent.sh
 ```
 
 It replaces the running agent and waits until it reports that version. `IRIS_ENV=staging` runs the report-only

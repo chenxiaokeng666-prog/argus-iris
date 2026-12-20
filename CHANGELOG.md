@@ -4,6 +4,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
+### Changed
+
+- The deploy scripts moved from `.octopus/scripts/` to [scripts/deploy/](scripts/deploy/): they need no Octopus. Change
+  any path of your own that names the old place.
+
 ### Fixed
 
 - Resuming (or forgetting) a queued lease no longer drops its eviction from the book while the eviction is still

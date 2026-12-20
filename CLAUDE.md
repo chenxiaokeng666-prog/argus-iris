@@ -48,8 +48,9 @@ evicts). Step 4's residency policy (`policy.py`, `residency.py`) is report-only 
   that too. CI job `brand` checks `brand/` the same way (`.brand.json`, `make brand`, `make brand-sync CORTEX=…`).
   Colours come from `--dh-*` tokens only.
 - `cli.py` — `argus-iris` (`serve`, `agent`, `check`, `token`, `version`).
-- `.octopus/` — Octopus Deploy (#65), optional: iris must never need it. `scripts/` and `runbooks/` read plain env
-  only, so they run by hand too (the step's inline prelude exports them), `terraform/` (the Octopus space), `project/`
+- `scripts/deploy/` — render config, deploy broker or agent, verify. Plain env only, so they run by hand.
+- `.octopus/` — Octopus Deploy (#65), optional: iris must never need it. Its steps call `scripts/deploy/` (the step's
+  inline prelude exports the variables), `runbooks/` (plain env too), `terraform/` (the Octopus space), `project/`
   (Config as Code OCL, written by Octopus).
   `argus-iris check` validates config and policy and lists what needs approval; `IRIS_REPORT_ONLY`
   (`config.report_only`) unenforces every rule, forces observe and refuses manual warm/evict (403), for the staging

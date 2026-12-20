@@ -26,7 +26,8 @@ process {
                     src=$(get_octopusvariable "Octopus.Action.Package[iris-src].ExtractedPath")
                     if [ -d "$src/.octopus" ]; then REPO_DIR=$src; else REPO_DIR=$(ls -d "$src"/*/ | head -n1); REPO_DIR=${REPO_DIR%/}; fi
                     export IRIS_IN_OCTOPUS=1 REPO_DIR
-                    IRIS_SKIP_VERSION=1 bash "$REPO_DIR/.octopus/scripts/verify.sh"
+                    scripts=$REPO_DIR/scripts/deploy; [ -d "$scripts" ] || scripts=$REPO_DIR/.octopus/scripts  # a release from before the move
+                    IRIS_SKIP_VERSION=1 bash "$scripts/verify.sh"
                     EOT
                 Octopus.Action.Script.ScriptSource = "Inline"
                 Octopus.Action.Script.Syntax = "Bash"

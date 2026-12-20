@@ -14,7 +14,7 @@ Why it was done, what was tested against production and what it cost:
 |---|---|---|
 | `terraform/` | Space, environments, lifecycle, GHCR and GitHub feeds, Git credential, project, release trigger | Terraform |
 | `project/` | Deployment process, runbooks, non-sensitive variables (OCL) | Octopus Config as Code: edit in the UI, it commits to a branch, PR to `dev` |
-| `scripts/` | What each deployment step does | This repo |
+| [`../scripts/deploy/`](../scripts/deploy/) | What each deployment step does; they need no Octopus | This repo |
 | `runbooks/` | What each runbook does | This repo |
 
 The scripts read environment variables only, so each one runs the same by hand as in a step. Each step's inline
@@ -85,11 +85,11 @@ every file mode 0644), so nothing in the package is executable, although GitHub'
 
 | # | Step | Runs on | Environments | Then |
 |---|---|---|---|---|
-| 1 | Render broker config | tag `iris-broker` | both | `bash "$REPO_DIR/.octopus/scripts/render-config.sh"` |
+| 1 | Render broker config | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/render-config.sh"` |
 | 2 | Approve policy change | Manual intervention; run condition `#{Octopus.Action[Render broker config].Output.NeedsApproval}`; instructions show `#{Octopus.Action[Render broker config].Output.ApprovalReasons}` | Production | |
-| 3 | Deploy agents | tag `iris-agent`, rolling, window 1 | Production | `bash "$REPO_DIR/.octopus/scripts/deploy-agent.sh"` |
-| 4 | Deploy broker | tag `iris-broker` | both | `bash "$REPO_DIR/.octopus/scripts/deploy-broker.sh"` |
-| 5 | Verify | tag `iris-broker` | both | `bash "$REPO_DIR/.octopus/scripts/verify.sh"` |
+| 3 | Deploy agents | tag `iris-agent`, rolling, window 1 | Production | `bash "$REPO_DIR/scripts/deploy/deploy-agent.sh"` |
+| 4 | Deploy broker | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/deploy-broker.sh"` |
+| 5 | Verify | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/verify.sh"` |
 
 Step 1 also references the **GHCR** feed package `smk762/argus-iris` as `argus-iris` (not acquired). Its version becomes
 `IRIS_TAG` and the release trigger watches it.
@@ -116,7 +116,7 @@ a deployment never asks for them.
 | Evict resident | `RESIDENT_ID`, `EVICT_MODE` (auto, evict, unload) | `RUNBOOK=evict bash "$REPO_DIR/.octopus/runbooks/broker-call.sh"` |
 | Warm service | `SERVICE_ID`, `WARM_FORCE` | `RUNBOOK=warm bash "$REPO_DIR/.octopus/runbooks/broker-call.sh"` |
 | Restart agent | none; pick the targets when running it (tag `iris-agent`, one at a time) | `bash "$REPO_DIR/.octopus/runbooks/restart-agent.sh"` |
-| Health check | none; scheduled hourly | `IRIS_SKIP_VERSION=1 bash "$REPO_DIR/.octopus/scripts/verify.sh"` |
+| Health check | none; scheduled hourly | `IRIS_SKIP_VERSION=1 bash "$REPO_DIR/scripts/deploy/verify.sh"` |
 
 Guided failure is off for all four, whatever the environment says: Production has it on, and a failed hourly health
 check would otherwise wait for a person and hold up the next one.
@@ -131,6 +131,6 @@ The same scripts without Octopus, from a checkout on the broker host:
 
 ```bash
 IRIS_ENV=production IRIS_TAG=0.2.3 IRIS_CONFIG_BODY="$(cat deploy/iris.yaml)" IRIS_POLICY_BODY="$(cat deploy/policy.yaml)" \
-  .octopus/scripts/render-config.sh
+  scripts/deploy/render-config.sh
 IRIS_ENV=production HOST_IP=0.0.0.0 .octopus/runbooks/health-check.sh
 ```

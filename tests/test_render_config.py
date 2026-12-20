@@ -1,4 +1,4 @@
-"""`.octopus/scripts/render-config.sh` leaves the config readable by the image's user.
+"""`scripts/deploy/render-config.sh` leaves the config readable by the image's user.
 
 Since 0.3.0 the image runs as uid 8120 in group argus, not root, and both the release's `check` and the broker read
 the rendered files. They must be group `IRIS_SECRETS_GID`, mode 640, including a live `iris.yaml` an older release
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / ".octopus" / "scripts" / "render-config.sh"
+SCRIPT = ROOT / "scripts" / "deploy" / "render-config.sh"
 
 
 def _other_group() -> int | None:
