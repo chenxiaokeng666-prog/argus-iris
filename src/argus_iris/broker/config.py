@@ -199,6 +199,11 @@ class BrokerConfig(BaseModel):
     # Also take the reservation back from a stalled lease that blocks a queued one (it ends refused, "reclaimed"),
     # once it has ignored the yield for lease_stall_s / 2 more.
     lease_stall_reclaim: bool = False
+    # Preemption by priority (ADR-0022), with admission "enforce" only: a queued lease that neither fits nor has an
+    # eviction plan asks preemptible leases of a lower class on a node to yield. False: iris only logs whom it would ask.
+    preempt_by_priority: bool = False
+    # A lease asked to yield for a higher class ends this long after the first heartbeat reply that asked it.
+    yield_grace_s: float = Field(120.0, gt=0, le=3600)
     # Tenant name -> its own containers. Admission counts the VRAM a tenant's own process already holds toward that
     # tenant's in-process leases, and never evicts a tenant's residents for its own lease (#36).
     tenants: dict[str, TenantConfig] = Field(default_factory=dict)

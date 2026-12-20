@@ -41,11 +41,13 @@ It runs **standalone**: one machine, one GPU, no other software needed. It is al
 ## What it does
 
 - **Reserves VRAM.** With `admission: enforce`, a lease that does not fit is queued, sent to another node that has
-  room, or given room by evicting the least recently used idle models. Priority classes age, so nothing starves.
+  room, or given room by evicting the least recently used idle models. Priority classes age, so nothing starves (with preemption on, only up to `batch`).
 - **Checks the GPU, not the service.** An eviction counts only when NVML shows the memory came back. What a service
   keeps anyway (a CUDA context, an allocator cache) is measured and reported.
 - **Survives clients that don't clean up.** Leases expire without heartbeats. A job that heartbeats but does no GPU
   work is flagged as stalled and asked to yield.
+- **Takes the GPU back politely.** With `preempt_by_priority: true` (and `admission: enforce`), a higher class that
+  cannot fit asks preemptible background and batch leases to yield at their next safe point. Off by default.
 - **Fails open.** If the broker is down, the client falls back to its local lease and work continues.
 - **Is adopted gradually.** Admission starts in `observe`, and each residency rule only reports until it says
   `enforce: true`.
