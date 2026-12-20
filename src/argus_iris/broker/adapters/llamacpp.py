@@ -63,7 +63,9 @@ class LlamaCppAdapter:
             name = PurePosixPath(path).name
         asleep = bool(props.get("is_sleeping"))
         running, pending, why = (0, 0, None) if asleep else await self._work(client)
-        return self._reading("single", [] if asleep else [name], [name] if asleep else [], running, pending, why)
+        reading = self._reading("single", [] if asleep else [name], [name] if asleep else [], running, pending, why)
+        # It can load no other: a lease naming one goes only to a server that serves it.
+        return replace(reading, available=[name])
 
     async def _router(self, client: httpx.AsyncClient) -> ServiceReading:
         resp = await self._get(client, "/models")

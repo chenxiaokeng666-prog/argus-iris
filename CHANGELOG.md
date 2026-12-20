@@ -53,6 +53,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- A lease naming a model is no longer placed on a single-model llama.cpp server that serves another one while a server
+  that does is configured (#232).
 - A lease that names a model on a ComfyUI, argus-http or external service (`comfyui:flux`) now counts as using that
   service, so idle-kill leaves it alone and its priority class is remembered (#225).
 - Dashboard on a touch screen: a resident's policy note, what **Warm** and **Evict** do, why a busy resident's

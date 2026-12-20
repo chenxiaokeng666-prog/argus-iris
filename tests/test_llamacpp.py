@@ -141,6 +141,7 @@ async def test_router_lists_what_is_loaded_and_says_when_it_is_busy():
         "sleeping": ["tiny-b"],
         "model_state": "gpu",
     }
+    assert reading.available is None  # a router loads others on demand
     assert world.gets == ["/props", "/models", "/metrics"]  # the sleeping and unloaded ones are not asked
 
     world.processing = 2
@@ -160,6 +161,7 @@ async def test_single_model_server():
     reading = await read(world)
     assert reading.detail == {"server_mode": "single", "models": ["tiny.gguf"], "sleeping": [], "model_state": "gpu"}
     assert reading.busy is False
+    assert reading.available == ["tiny.gguf"]  # what placement skips it by, for a lease naming another model
 
     world.sleeping, world.gets = True, []
     reading = await read(world)
