@@ -581,7 +581,6 @@ class LeaseBook:
             rank = _rank(r.priority) - int((now - r.created_at).total_seconds() // AGING_S)
             return max(rank, ceiling) if ceiling is not None and r.priority in _YIELDING_CLASSES else rank
 
-
         def asked_for(r: LeaseRecord) -> int:
             """Splits the tie at ``batch`` between the yielding classes; every other tie is as with preemption off."""
             return _rank(r.priority) if ceiling is not None and r.priority in _YIELDING_CLASSES else 0
