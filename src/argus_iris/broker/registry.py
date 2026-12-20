@@ -157,6 +157,7 @@ class Placement:
     reason: str | None = None  # why it is not a service (yet)
     approval: str | None = None  # what an operator approves for this service: see approval_id
     approved: bool | None = None
+    target: dict[str, Any] | None = None  # everything that id covers but the names: what the operator is shown
 
 
 @dataclass
@@ -166,6 +167,20 @@ class Grandfathered:
 
     until: datetime
     residents: list[str]  # each resident as saved, so a manifest that changes since gets nothing
+    node: str | None = None  # the manifest's node as saved: where a host process is
+    containers: list[str] = field(default_factory=list)  # the containers its processes had registered from
+    done: list[str] = field(default_factory=list)  # "resident@node" already approved: once each, so none can move
+
+    def covers(self, reg: Registration, resident: TenantResident, node: str, container_id: str | None) -> bool:
+        """This placement is one the saved registration had. A resident that names no container was found by the
+        registering process's container id, so only a saved id will do."""
+        if resident.model_dump_json() not in self.residents or reg.manifest.node != self.node:
+            return False
+        if f"{resident.name}@{node}" in self.done:
+            return False
+        if resident.container or container_id is None:
+            return True
+        return any(_same_id(container_id, saved) for saved in self.containers)
 
 
 @dataclass
@@ -384,16 +399,18 @@ class Registry:
         now, added = self.clock(), False
         by_id = {p.service: p for p in placements if p.service}
         for svc in services:
-            resident = next(r for r in self.tenants[svc.tenant].manifest.residents if r.name == svc.resident)
-            ident = approval_id(svc, admin_auth=resident.admin_auth)
-            old = self.grandfathered.get(svc.tenant)
-            if old and now < old.until and resident.model_dump_json() in old.residents:
-                held = self.approvals.setdefault(svc.tenant, set())
-                added |= ident not in held
-                held.add(ident)
-            svc.approved = ident in self.approvals.get(svc.tenant, set())
+            reg = self.tenants[svc.tenant]
+            resident = next(r for r in reg.manifest.residents if r.name == svc.resident)
             p = by_id[svc.id]
-            p.approval, p.approved = ident, svc.approved
+            p.target = approval_target(svc, admin_auth=resident.admin_auth)
+            p.approval = approval_id(svc.tenant, svc.resident, svc.node, p.target)
+            old = self.grandfathered.get(svc.tenant)
+            entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
+            if old and now < old.until and old.covers(reg, resident, svc.node, entry.id if entry else None):
+                self.approvals.setdefault(svc.tenant, set()).add(p.approval)
+                old.done.append(f"{resident.name}@{svc.node}")
+                added = True
+            svc.approved = p.approved = p.approval in self.approvals.get(svc.tenant, set())
         if added:
             self.save()
 
@@ -592,6 +609,10 @@ class Registry:
                 out.append((p, None))
                 continue
             port, why = _port(r, entry)
+            paths = (r.health_path, r.unload_path, r.evict_path, r.warm_path, _scheme_path(r.base_url)[1])
+            if not all(x.isascii() and x.isprintable() for x in paths if x):
+                # An operator approves by reading these: invisible or right-to-left characters would disguise them.
+                port, why = None, "a path holds characters other than printable ASCII"
             if port is None:
                 p.reason = why
                 out.append((p, None))
@@ -758,10 +779,7 @@ class Registry:
                     "manifest": reg.manifest.model_dump(mode="json"),
                     "registered_at": reg.registered_at.isoformat(),
                     "approvals": sorted(self.approvals.get(t, ())),
-                    "grandfathered": {
-                        "until": g.until.isoformat(),
-                        "residents": g.residents,
-                    }
+                    "grandfathered": {**vars(g), "until": g.until.isoformat()}
                     if (g := self.grandfathered.get(t))
                     else None,
                     "instances": {
@@ -802,12 +820,13 @@ class Registry:
     def _load_approvals(self, tenant: str, row: dict[str, Any]) -> None:
         if "approvals" not in row:  # saved before approvals existed
             until = self.clock() + timedelta(seconds=self.config.registration_ttl_s)
-            residents = [r.model_dump_json() for r in self.tenants[tenant].manifest.residents]
-            self.grandfathered[tenant] = Grandfathered(until, residents)
+            reg = self.tenants[tenant]
+            residents = [r.model_dump_json() for r in reg.manifest.residents]
+            self.grandfathered[tenant] = Grandfathered(until, residents, reg.manifest.node, reg.container_ids)
             return
         self.approvals[tenant] = {str(a) for a in row["approvals"] or []}
         if old := row.get("grandfathered"):
-            self.grandfathered[tenant] = Grandfathered(datetime.fromisoformat(old["until"]), list(old["residents"]))
+            self.grandfathered[tenant] = Grandfathered(**{**old, "until": datetime.fromisoformat(old["until"])})
 
     def load(self) -> None:
         path = self.path
@@ -878,23 +897,25 @@ class Registry:
 # ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def approval_id(svc: RegisteredService, *, admin_auth: bool) -> str:
-    """What an operator approves: where iris would send requests for this service, and which ones. Any change to it
-    (another node, port, container or path) is a different id, so it needs approving again."""
-    what = [
-        svc.tenant,
-        svc.resident,
-        svc.node,
-        svc.adapter,
-        svc.base_url,
-        svc.container,
-        svc.health_path,
-        svc.unload_path,
-        svc.evict_path,
-        svc.warm_path,
-        admin_auth,
-    ]
-    return hashlib.sha256(json.dumps(what).encode()).hexdigest()[:16]
+def approval_target(svc: RegisteredService, *, admin_auth: bool) -> dict[str, Any]:
+    """Where iris would send requests for this service, and which ones: what the operator is shown and approves."""
+    return {
+        "adapter": svc.adapter,
+        "base_url": svc.base_url,
+        "container": svc.container,
+        "health_path": svc.health_path,
+        "unload_path": svc.unload_path,
+        "evict_path": svc.evict_path,
+        "warm_path": svc.warm_path,
+        "admin_auth": admin_auth,
+    }
+
+
+def approval_id(tenant: str, resident: str, node: str, target: dict[str, Any]) -> str:
+    """Any change to the target (another port, container or path) or to whose it is gives another id, so it needs
+    approving again."""
+    what = json.dumps([tenant, resident, node, target], sort_keys=True)
+    return hashlib.sha256(what.encode()).hexdigest()[:16]
 
 
 def _same_id(a: str, b: str) -> bool:

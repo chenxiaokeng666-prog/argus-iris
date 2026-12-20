@@ -722,7 +722,9 @@ def create_app(
         try:
             svc = OperatorService.model_validate(fields)
         except ValidationError as exc:
-            raise HTTPException(422, json.loads(exc.json(include_url=False))) from exc
+            raise HTTPException(
+                422, json.loads(exc.json(include_url=False, include_input=False, include_context=False))
+            ) from exc
         try:
             status = broker.registry.put_operator_service(svc, token=token, keep_token=token is None)
         except OperatorConflict as exc:

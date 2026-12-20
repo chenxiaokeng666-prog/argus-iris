@@ -393,3 +393,20 @@ def test_the_pair_command_publishes_the_agent_on_one_address_only() -> None:
     )
     assert "-p 192.168.1.20:9110:9110 " in filled
     assert "-p GPU-MACHINE-ADDRESS:9110:9110 " in blank and "-p 9110:9110" not in blank
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run app.js's registry read")
+@pytest.mark.parametrize(("held", "sent"), [({"caller": "c"}, ["Bearer c"]), ({}, [None])])
+def test_the_registry_is_read_with_whichever_token_the_tab_holds(held: dict, sent: list) -> None:
+    src = (resources.files("argus_iris") / "ui" / "app.js").read_text()
+    script = "\n".join(
+        [
+            f"const held = {json.dumps(held)}; const getToken = (k) => held[k] ?? null; const api = (p) => p;",
+            "const sent = [];",
+            "const fetch = async (p, init) => { if (p === 'registry') sent.push(init?.headers?.Authorization ?? null);",
+            "  return { ok: true, status: 200, json: async () => ({}) }; };",
+            src[src.index("async function readRegistry") : src.index("\n// The Suite view:")],
+            "readRegistry().then(() => console.log(JSON.stringify(sent)));",
+        ]
+    )
+    assert json.loads(subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout) == sent

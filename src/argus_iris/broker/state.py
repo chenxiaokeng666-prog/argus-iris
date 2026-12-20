@@ -443,6 +443,8 @@ class Broker:
         if not state.reachable:
             return  # no ledger this poll: keep the last verdict rather than flap
         held, pinned = self._held_on(state)
+        pending = {s.id for s in self.config.services_on(name) if s.pending}
+        held |= {r.id: r for r in state.residents if r.service in pending}  # admission cannot free these either
         crowded = room_for_services(
             state, self.config.nodes[name], self.config.services_on(name), held, self.peaks, pinned
         )

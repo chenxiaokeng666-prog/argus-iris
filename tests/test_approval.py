@@ -156,3 +156,48 @@ def test_the_staging_deploy_derives_the_same_read_token() -> None:
         [sys.executable, "-c", code], env={"IRIS_AGENT_TOKEN": "agent-tok"}, capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == agent_read.read_token("agent-tok")
+
+
+def test_the_registry_shows_everything_an_approval_covers(env) -> None:
+    broker = make([])
+    with TestClient(create_app(broker=broker, poll=False)) as client:
+        client.post("/tenants", json=manifest(), headers=CALLER)
+        before = client.get("/registry", headers=OP).json()["tenants"][0]["placements"][0]
+        asks_token = manifest()
+        asks_token["residents"][0]["admin_auth"] = True
+        client.post("/tenants", json=asks_token, headers=CALLER)
+        after = client.get("/registry", headers=OP).json()["tenants"][0]["placements"][0]
+        assert before["approval"] != after["approval"]
+        assert (before["target"]["admin_auth"], after["target"]["admin_auth"]) == (False, True)
+        assert after["target"]["warm_path"] == "/admin/shutdown"
+
+        hidden = client.post("/tenants", json=manifest("/admin/\u202estatus"), headers=CALLER).json()["placements"]
+        assert "printable ASCII" in hidden[0]["reason"] and "approval" not in hidden[0]
+
+
+def test_an_unapproved_service_gets_no_lease_placed_on_it(env) -> None:
+    broker = make([])
+    with TestClient(create_app(broker=broker, poll=False)) as client:
+        client.post("/tenants", json=manifest(), headers=CALLER)
+        lease = {"tenant": "y", "target": "argus-http", "vram_mb": 100}
+        r = client.post("/leases", json=lease, headers=CALLER).json()
+        assert r["base_url"] is None and r["node"] is None
+        approve(client, approvals(client))
+        assert client.post("/leases", json=lease, headers=CALLER).json()["base_url"] == "http://192.0.2.10:8000"
+
+
+def test_a_caller_cannot_move_a_grandfathered_approval(env) -> None:
+    config = {"nodes": {**CONFIG["nodes"], "gpu1": {"agent_url": "http://192.0.2.11:9110"}}}
+    CONFIG_TWO = BrokerConfig.model_validate(config)
+    first = Broker(CONFIG_TWO)
+    first.registry.register(TenantManifest.model_validate(manifest()))
+    state = env / "registrations.json"
+    data = json.loads(state.read_text())
+    del data["tenants"]["x"]["approvals"], data["tenants"]["x"]["grandfathered"]
+    state.write_text(json.dumps(data))
+
+    upgraded = Broker(BrokerConfig.model_validate(config))
+    assert upgraded.registry.services[0].approved
+    upgraded.registry.register(TenantManifest.model_validate({**manifest(), "node": "gpu1"}))
+    upgraded.reconcile()
+    assert [(s.node, s.approved) for s in upgraded.registry.services] == [("gpu1", False)]

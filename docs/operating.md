@@ -231,8 +231,9 @@ removed only once no operator service uses it.
 ### Approving a tenant's services
 
 A service a tenant registered gets no request from iris until an operator has seen where it is and which paths it uses
-(ADR-0025). Until then it shows as awaiting approval, and leases for it wait. On the **Services** tab, check the address
-and paths under the tenant and press **Approve**. Without the dashboard:
+(ADR-0025). Until then it shows as awaiting approval, and iris places no lease on it: the caller is granted one with no
+address and uses its own. On the **Services** tab, check the address, container and paths under the tenant and press
+**Approve**. Without the dashboard:
 
 ```sh
 curl -s -H "$OP" http://rtx3090:8120/registry        # each placement has "approval" and "approved"

@@ -544,13 +544,16 @@ function renderRegistry() {
   }));
 }
 
-// Where iris would send requests for a pending service, and which ones: what Approve allows.
+// Everything Approve allows, from the same /registry row as the id it sends, never from another read.
 function approvalDetail(p) {
-  const s = services.find((x) => x.id === p.service);
-  const paths = s && ["health_path", "warm_path", "evict_path", "unload_path"]
-    .filter((k) => s[k]).map((k) => `${k.replace("_path", "")} ${s[k]}`);
+  const t = p.target ?? {};
+  const paths = ["health_path", "warm_path", "evict_path", "unload_path"].filter((k) => t[k])
+    .map((k) => `${k.replace("_path", "")} ${t[k]}`);
+  const what = [t.container ? `container ${t.container}` : "no container", `${t.adapter} adapter`, ...paths,
+    ...(t.adapter === "ollama" || t.adapter === "comfyui" ? [`and ${t.adapter}'s own routes`] : []),
+    ...(t.admin_auth ? ["SENDS IT THE TENANT'S ADMIN TOKEN"] : [])];
   return el("span", { class: "sub alert" }, "not approved: iris sends it nothing. ",
-    s ? el("code", { text: s.base_url }) : null, s ? ` ${paths.join(" · ")}` : null);
+    el("code", { text: t.base_url }), ` ${what.join(" · ")}`);
 }
 
 function lockedRow(cols) {
@@ -564,7 +567,7 @@ function lockedRow(cols) {
 // from the open /nodes, and says the rest needs a token. Behind ingress the proxy adds the token.
 async function readRegistry() {
   let res = null;
-  for (const token of [getToken("operator"), getToken("caller"), null]) {
+  for (const token of [...[getToken("operator"), getToken("caller")].filter(Boolean), null]) {
     res = await fetch(api("registry"), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
     if (res.ok) return res.json();
     if (res.status !== 401 && res.status !== 403) throw new Error(`HTTP ${res.status}`);
