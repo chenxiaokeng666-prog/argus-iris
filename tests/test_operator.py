@@ -317,8 +317,10 @@ async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_ann
     broker.registry.announce("lab", "http://10.6.6.7:9110")  # another address proves nothing
     with pytest.raises(ActionError):
         await container_action(broker, svc, "start")
+    assert sent == []
     broker.registry.announce("lab", "http://10.6.6.6:9110")  # an agent with the token, at the node's own URL
     await container_action(broker, svc, "start")
+    assert len(sent) == 1 and sent[0].url.host == "10.6.6.6"
     assert sent[0].headers["Authorization"] == "Bearer agent-secret"
 
     broker.registry.put_operator_node(
@@ -326,6 +328,7 @@ async def test_the_agent_token_goes_to_an_operator_node_only_after_its_agent_ann
     )  # moved: it has to prove itself again
     with pytest.raises(ActionError):
         await container_action(broker, svc, "start")
+    assert len(sent) == 1
 
 
 def operator_service(service_id: str):
@@ -376,14 +379,15 @@ class _Chunks(httpx.AsyncByteStream):
 
 
 class _CountingTransport(httpx.AsyncBaseTransport):
-    def __init__(self, chunks: list[bytes]) -> None:
+    def __init__(self, chunks: list[bytes], headers: dict[str, str] | None = None) -> None:
         self.counter = {"read": 0}
         self.chunks = chunks
+        self.headers = headers or {"content-type": "application/json"}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
-            headers={"content-type": "application/json"},
+            headers=self.headers,
             stream=_Chunks(self.chunks, self.counter),
         )
 
@@ -439,6 +443,16 @@ async def test_the_probe_never_inflates_a_compressed_body():
     import gzip  # noqa: PLC0415
 
     body = gzip.compress(gzip.compress(b'{"status":"ok"}'))
+    transport = _CountingTransport(
+        [body],
+        headers={"content-type": "application/json", "content-encoding": "gzip, gzip"},
+    )
+    accept_server, accept_port = await _port_that_accepts()
+    async with accept_server, httpx.AsyncClient(transport=transport) as client:
+        out = await probe(f"http://127.0.0.1:{accept_port}/health", client)
+    assert out.status == 200 and out.health_contract is None  # never inflated, so never parsed
+    assert transport.counter["read"] == 0
+
     server, port = await serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip, gzip\r\n"
         b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
@@ -449,7 +463,20 @@ async def test_the_probe_never_inflates_a_compressed_body():
 
 
 async def test_deeply_nested_json_is_a_result_not_a_crash():
-    body = b"[" * 65536
+    # Closed, and no longer than the read cap. An unclosed run, or a longer body truncated to one, is only a decode
+    # error: CPython raises RecursionError for genuine nesting, which is the path this name claims to cover.
+    depth = probe_mod.MAX_BODY_BYTES // 2
+    body = b"[" * depth + b"]" * depth
+    server, port = await serve_once(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
+    )
+    async with server, httpx.AsyncClient() as client:
+        out = await probe(f"http://127.0.0.1:{port}/health", client)
+    assert out.ok and out.health_contract is None
+
+
+async def test_truncated_json_is_a_result_not_a_crash():
+    body = b"[" * probe_mod.MAX_BODY_BYTES
     server, port = await serve_once(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
     )
