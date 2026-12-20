@@ -326,7 +326,8 @@ class Broker:
             self._fetch_snapshot(cfg), *(self._adapters[s.id].read(self._client) for s in services)
         )
         snapshot, error = snap_result
-        if snapshot is not None and name in self.config.nodes:  # it may have been forgotten during the await
+        current = self.config.nodes.get(name)  # it may have been forgotten or moved during the await
+        if snapshot is not None and current is not None and current.agent_url == cfg.agent_url:
             self._last_seen[name] = utc_now()
             self.registry.observe(name, snapshot.inventory)
         return compose_node(
@@ -481,7 +482,7 @@ class Broker:
             self._fingerprints.pop(name, None)
             self._crowded.pop(name, None)
             self._last_seen.pop(name, None)
-            self._applied_seq.pop(name, None)
+            self._applied_seq[name] = self._poll_seq + 1  # a poll already in flight read the old host: drop it
             self._forget_residents(name)
         for name, cfg in self.config.nodes.items():
             if name not in self.nodes:
@@ -498,7 +499,8 @@ class Broker:
                 del ledger[rid]
         self._over_warm = {rid for rid in self._over_warm if not rid.startswith(prefix)}
         services = {s.id for s in self.config.services}
-        for service_id in [sid for sid in self.stopped if sid not in services]:
+        here = {s.id for s in self.config.services_on(node)}  # a moved node's services are still configured
+        for service_id in [sid for sid in self.stopped if sid in here or sid not in services]:
             del self.stopped[service_id]
 
     async def refresh(self, name: str) -> NodeState:
