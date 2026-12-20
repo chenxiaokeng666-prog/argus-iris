@@ -9,7 +9,7 @@ Written before the code (2026-11-15) and kept up to date since. What is built, a
 | Residency: idle-kill, pins and restore, restarts, schedule windows | Built, report-only per rule until `enforce: true` |
 | Stall watchdog, crowded-out reporting | Built |
 | Self-registration and service directory | Built |
-| Yield requests | Built for stalled leases; preemption by priority is planned |
+| Yield requests | Built: stalled leases, and preemption by priority behind `preempt_by_priority` (report-only by default) |
 | SQLite history and `/stats`, learned p95 footprints, affinity by checkpoint and LoRA | Planned |
 
 ## Problem
@@ -188,10 +188,20 @@ Within a class, the score is a wait bonus so nothing starves, plus an affinity b
 checkpoint or LoRA is already loaded on the node. A lower job may **backfill** only if it fits beside the reservation
 held for the head of the queue.
 
+Waiting raises a lease one class per 300 s. With preemption by priority on, it raises none past `batch`, so a waiting
+`batch` or `background` lease never ties or passes a fresh `interactive` one.
+
 **Preemption is cooperative.** A CUDA kernel cannot be stopped safely, so the heartbeat response carries
 `yield_requested: true` and the client releases at its next safe point: between atlas tiles, proof seeds, lens batches. A client
 that ignores it is not killed, but from the first `yield_requested` iris stops extending the lease: it ends at
-`yield_grace` (default 120 s) even if heartbeats keep arriving, and the memory is treated as free once NVML confirms it.
+`yield_grace_s` (default 120 s) even if heartbeats keep arriving, and the memory is treated as free once NVML confirms
+it.
+
+Who is asked (ADR-0022): when a queued request neither fits nor has an eviction plan, the preemptible leases of a lower
+class on one node, lowest class first, then the youngest grant, and only as many as free enough by their declared
+footprints, counting what could be evicted once they are gone (shown as "yield + evict"). Where that would not free
+enough, nobody is asked; `realtime` and non-preemptible leases never are. The ask is withdrawn when the waiting request
+goes away. It acts only with `admission: enforce` and `preempt_by_priority: true`; otherwise iris logs whom it would ask.
 
 **Liveness.**
 

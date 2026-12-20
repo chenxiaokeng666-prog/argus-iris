@@ -174,7 +174,7 @@ class _BrokerCollector:
             stalled.add_metric(list(key), n)
         ended = CounterMetricFamily(
             "iris_leases_ended",
-            "Leases ended, by how: ok, failed, oom, cancelled, expired, refused, reclaimed",
+            "Leases ended, by how: ok, failed, oom, cancelled, expired, refused, reclaimed, preempted",
             labels=["tenant", "kind", "how"],
         )
         for (tenant, kind, how), n in self.broker.leases.ended.items():
@@ -186,6 +186,13 @@ class _BrokerCollector:
         )
         for (node, outcome), n in self.broker.leases.evictions.items():
             evictions.add_metric([node, outcome], n)
+        preemptions = CounterMetricFamily(
+            "iris_lease_preemptions",
+            "Leases asked to yield to a higher class (asked), or that would have been (would_ask)",
+            labels=["node", "outcome"],
+        )
+        for (node, outcome), n in self.broker.leases.preemptions.items():
+            preemptions.add_metric([node, outcome], n)
         residency = CounterMetricFamily(
             "iris_residency_actions",
             "Policy actions taken: pin, extend, evict, restart",
@@ -196,7 +203,7 @@ class _BrokerCollector:
         tenants = GaugeMetricFamily("iris_tenants", "Tenants that registered a manifest")
         tenants.add_metric([], len(self.broker.leases.tenants))
         yield from (up, total, free, admissible, unattributed, ram, pinned, held, rvram, ridle, svc_up, queue, crowded)
-        yield from (leases, lease_mb, unfit, stalled, ended, evictions, residency, tenants)
+        yield from (leases, lease_mb, unfit, stalled, ended, evictions, preemptions, residency, tenants)
 
 
 class ProbeRequest(BaseModel):
