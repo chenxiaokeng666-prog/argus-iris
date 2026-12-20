@@ -66,10 +66,10 @@ onTokenChange(({ proxied }) => {
 }, "operator");
 
 async function refresh() {
-  const read = (path) => fetch(api(path)).then((r) => r.json()).catch(() => null);
+  const read = (path) => fetch(api(path)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   const [health, registry] = await Promise.all([read("health"), read("registry")]);
   state.version = health?.version ?? "";
-  if (registry) suggest(nameField, freeName(registry.nodes.map((n) => n.name)));
+  if (Array.isArray(registry?.nodes)) suggest(nameField, freeName(registry.nodes.map((n) => n.name)));
   render();
 }
 
