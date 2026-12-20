@@ -578,6 +578,19 @@ def test_a_loopback_only_port_is_not_placed_and_says_why() -> None:
     assert [(s.id, s.base_url) for s in reg.services] == [("whisper", "http://192.0.2.11:8144")]
 
 
+def test_a_loopback_only_port_is_placed_on_a_one_machine_loopback_node() -> None:
+    reg, _ = registry(nodes={"local": {"agent_url": "http://127.0.0.1:9110"}}, services=[])
+    reg.register(ECHO)
+    xtts = entry("argus-echo-xtts", (8141, 8141))
+    xtts.ports[0].ips = ["127.0.0.1"]
+    reg.observe("local", [xtts])
+    reg.reconcile()
+    assert [(s.id, s.base_url) for s in reg.services] == [("xtts", "http://127.0.0.1:8141")]
+    placed = {p.resident: p for p in reg.placements}
+    assert placed["xtts"].service == "xtts"
+    assert placed["xtts"].reason is None
+
+
 def test_a_node_moved_into_the_config_cannot_be_forgotten(tmp_path: Path) -> None:
     reg, _ = registry(tmp_path)
     reg.announce("gtx1070", "http://192.0.2.12:9110")

@@ -608,7 +608,7 @@ class Registry:
                 p.covered_by = covers[node]
                 out.append((p, None))
                 continue
-            port, why = _port(r, entry)
+            port, why = _port(r, entry, allow_loopback=is_loopback_url(self.config.nodes[node].agent_url))
             paths = (r.health_path, r.unload_path, r.evict_path, r.warm_path, _scheme_path(r.base_url)[1])
             if not all(x.isascii() and x.isprintable() and " " not in x for x in paths if x):
                 # An operator approves by reading these: invisible or right-to-left characters would disguise them, and
@@ -1000,22 +1000,39 @@ def _scheme_path(url: str | None) -> tuple[str, str]:
     return parts.scheme or "http", parts.path.rstrip("/")
 
 
+def is_loopback_url(url: str) -> bool:
+    """True when *url* addresses the broker's own machine over loopback."""
+    host = (urlsplit(url).hostname or "").lower()
+    return host == "localhost" or host == "::1" or host.startswith("127.")
+
+
 def _loopback_only(p: PortMap) -> bool:
     return bool(p.ips) and all(ip.startswith("127.") or ip == "::1" for ip in p.ips)
 
 
-def _port(r: TenantResident, entry: ContainerEntry | None) -> tuple[int | None, str | None]:
+def _port(
+    r: TenantResident, entry: ContainerEntry | None, *, allow_loopback: bool = False
+) -> tuple[int | None, str | None]:
     """The host port that reaches resident *r* in *entry*, or None and why not."""
-    return container_port(entry, getattr(r, "port", None) or _url_port(r.base_url), "set port in the manifest")
+    return container_port(
+        entry,
+        getattr(r, "port", None) or _url_port(r.base_url),
+        "set port in the manifest",
+        allow_loopback=allow_loopback,
+    )
 
 
-def container_port(entry: ContainerEntry | None, want: int | None, hint: str) -> tuple[int | None, str | None]:
+def container_port(
+    entry: ContainerEntry | None, want: int | None, hint: str, *, allow_loopback: bool = False
+) -> tuple[int | None, str | None]:
     """The host port that reaches *entry* (its container port *want*, else the one it publishes for the LAN), or
-    None and why not; *hint* says how to name one. Shared by registered residents and the service directory."""
+    None and why not; *hint* says how to name one. Shared by registered residents and the service directory.
+    When *allow_loopback* is True (the node's agent is on the broker's own loopback), loopback-only publishes
+    are reachable and accepted."""
     port, why = _pick_port(entry, want, hint)
     if port is not None and entry is not None and not entry.host_network:
         hit = next(p for p in entry.ports if p.public == port and p.proto == "tcp")
-        if _loopback_only(hit):
+        if _loopback_only(hit) and not allow_loopback:
             return None, f"{entry.name} publishes {port} on {', '.join(hit.ips)} only: bind it to the LAN or 0.0.0.0"
     return port, why
 

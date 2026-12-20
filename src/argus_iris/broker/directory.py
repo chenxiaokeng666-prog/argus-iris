@@ -42,7 +42,7 @@ from argus_cortex.service import DependencyCheck, DirectoryEntry, EntryHealth, P
 from pydantic import ValidationError
 
 from argus_iris.broker.config import BrokerConfig
-from argus_iris.broker.registry import container_port, host_of
+from argus_iris.broker.registry import container_port, host_of, is_loopback_url
 from argus_iris.models import ContainerEntry
 
 log = structlog.get_logger("argus_iris.directory")
@@ -195,7 +195,12 @@ class Directory:
                 want = None
                 with contextlib.suppress(ValueError):
                     want = int(c.labels[PORT]) if c.labels.get(PORT) else None
-                port, why = container_port(c, want, "set the argus.port label")
+                port, why = container_port(
+                    c,
+                    want,
+                    "set the argus.port label",
+                    allow_loopback=is_loopback_url(self.config.nodes[node].agent_url),
+                )
                 path = c.labels.get(HEALTH) or "/health"
                 if not path.startswith("/"):
                     path = f"/{path}"
