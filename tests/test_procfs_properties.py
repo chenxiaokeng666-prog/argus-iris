@@ -46,13 +46,27 @@ def scratch(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @given(text)
 @example("0::")
+@example("0::   ")
 @example("0::/..")
 @example(":::")
 def test_the_cgroup_parsers_never_raise(raw: str) -> None:
     cid = procfs.container_id_from_cgroup(raw)
     assert cid is None or (len(cid) == 64 and set(cid) <= set("0123456789abcdef"))
     path = procfs.cgroup_v2_path(raw)
-    assert path is None or (path and ".." not in path.split("/"))
+    # Blank is not a usable path: the contract is None, not "". ``path and ...`` is the wrong check — ``""`` is
+    # falsy, so that assert fails even when the return has no ".." step.
+    assert path is None or path != ""
+    assert path is None or ".." not in path.split("/")
+
+
+@pytest.mark.parametrize("raw", ["0::", "0::\n", "0::   ", "0::\t", "0:: \n", "12:memory:/\n0::\n"])
+def test_a_blank_cgroup_v2_path_is_unusable(raw: str) -> None:
+    """A ``0::`` line with no path names nothing under the host cgroup root, so it is not returned.
+
+    The kernel writes ``0::/`` for the root. A blank path must be ``None``, not ``""``: an empty string is not a
+    cgroup path, and ``read_anon_mb`` would otherwise open the root's ``memory.stat``.
+    """
+    assert procfs.cgroup_v2_path(raw) is None
 
 
 @given(template=st.sampled_from(CONTAINER_PATHS), cid=hex64, before=v1_lines, under=prefix)
