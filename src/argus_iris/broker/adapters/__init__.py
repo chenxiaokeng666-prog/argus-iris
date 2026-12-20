@@ -13,6 +13,7 @@ from argus_iris.broker.adapters.external import ExternalAdapter
 from argus_iris.broker.adapters.http import ArgusHttpAdapter
 from argus_iris.broker.adapters.llamacpp import LlamaCppAdapter
 from argus_iris.broker.adapters.ollama import OllamaAdapter
+from argus_iris.broker.adapters.openai_server import SglangAdapter, VllmAdapter
 from argus_iris.broker.config import RegisteredService, ServiceConfig
 
 __all__ = ["Adapter", "ModelReading", "ServiceReading", "build_adapter"]
@@ -38,6 +39,10 @@ def build_adapter(service: ServiceConfig) -> Adapter:
             return OllamaAdapter(service)
         case "llama-cpp":
             return LlamaCppAdapter(service)
+        case "vllm":
+            return VllmAdapter(service)
+        case "sglang":
+            return SglangAdapter(service)
         case "argus-http":
             return ArgusHttpAdapter(service)
         case "external":

@@ -121,6 +121,8 @@ class ResidentSource(StrEnum):
     COMFYUI = "comfyui"
     OLLAMA = "ollama"
     LLAMA_CPP = "llama-cpp"
+    VLLM = "vllm"
+    SGLANG = "sglang"
     ARGUS_HTTP = "argus-http"
     EXTERNAL = "external"  # a configured service outside the suite, read for up/down only
     PROCESS = "process"  # a GPU process no configured service claims

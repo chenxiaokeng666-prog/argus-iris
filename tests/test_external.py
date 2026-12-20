@@ -94,7 +94,9 @@ async def broker_for(config: BrokerConfig, policy: Policy | None = None) -> tupl
 
 
 def test_evict_by_needs_an_external_service_with_a_container():
-    with pytest.raises(ValueError, match="evict_by needs adapter: external or llama-cpp, and a container"):
+    with pytest.raises(
+        ValueError, match="evict_by needs adapter: external, llama-cpp, vllm or sglang, and a container"
+    ):
         cfg(evict_by="stop", container=None)
     with pytest.raises(ValueError, match="evict_by needs"):
         cfg(evict_by="stop", adapter="argus-http")

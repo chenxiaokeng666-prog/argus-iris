@@ -45,7 +45,7 @@ class ServiceConfig(BaseModel):
     node: str
     # external: a service outside the suite (Immich's ML server) read for up/down only, through health_path; its VRAM
     # is attributed through `container` like any other.
-    adapter: Literal["comfyui", "ollama", "llama-cpp", "argus-http", "external"]
+    adapter: Literal["comfyui", "ollama", "llama-cpp", "vllm", "sglang", "argus-http", "external"]
     base_url: str
     # More lease target names this service answers (#40), beside its id and adapter: ``serves: [xtts]`` lets a lease
     # for target ``xtts`` be placed on it too, so one target can have a service on each of several nodes.
@@ -74,8 +74,8 @@ class ServiceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_evict_by(self) -> ServiceConfig:
-        if self.evict_by and (self.adapter not in ("external", "llama-cpp") or not self.container):
-            raise ValueError(f"{self.id}: evict_by needs adapter: external or llama-cpp, and a container")
+        if self.evict_by and (self.adapter not in ("external", "llama-cpp", "vllm", "sglang") or not self.container):
+            raise ValueError(f"{self.id}: evict_by needs adapter: external, llama-cpp, vllm or sglang, and a container")
         return self
 
     @property

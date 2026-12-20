@@ -9,7 +9,7 @@ after an idle watcher left it down.
 Evicting a resident frees its VRAM through its adapter (DESIGN.md, "Adapters"): Ollama is sent ``keep_alive: 0`` for
 the model, ComfyUI ``POST /free`` (all its models: it is one resident), and an argus-http service its ``evict_path``
 (GPU to CPU, kept warm) or ``unload_path``, and a llama.cpp router ``POST /models/unload`` for each model it runs. An
-external service or a single-model llama.cpp server has no such route: one configured with
+external service, vLLM, SGLang or a single-model llama.cpp server has no such route: one configured with
 ``evict_by: stop`` is freed by having its node's agent stop its container, and every other is refused. A busy
 resident is refused with 409, never interrupted. iris then re-polls the node until the memory is back by the agent's
 NVML view, and reports what the resident still holds: an unloaded
@@ -230,7 +230,9 @@ def _plan(
     """(action, route, JSON body) for evicting *resident* of *svc*."""
     if no_unload(resident):
         if svc.evict_by != "stop":
-            what = "an external service" if svc.adapter == "external" else "not a llama.cpp router"
+            what = {"external": "an external service", "llama-cpp": "not a llama.cpp router"}.get(
+                svc.adapter, f"a {svc.adapter} server"
+            )
             raise ActionError(f"{svc.id} is {what}: iris cannot free it through an adapter", 422)
         if mode == "evict":
             raise ActionError(f"{svc.id} has no CPU stage: evicting it stops its container", 422)

@@ -68,7 +68,7 @@ scheduler and uses `croniter` for windows. No Redis.
  ┌──────────────────────────── argus-iris broker (:8120) ─────────────────────────┐
  │ registry (tenant manifests)   scheduler (classes, aging, affinity, backfill)    │
  │ ledger per node               policy (windows, keepalive, idle-kill)            │
- │ adapters: comfyui · ollama · llama-cpp · argus-http · external                  │
+ │ adapters: comfyui · ollama · llama-cpp · vllm · sglang · argus-http · external                  │
  │ history: SQLite (WAL) on a volume (planned)                                     │
  └──────────────┬──────────────────────────┬──────────────────────────┬────────────┘
                 │ GET /snapshot            │                          │
@@ -122,6 +122,7 @@ Units: every memory figure on the wire is MiB (NVML bytes / 2^20), named `*_mb` 
 | comfyui | `/system_stats`, `/queue`, `/object_info` for loaded models | `POST /free {unload_models, free_memory}`; container `restart` when host RAM is high and the queue is empty | container `start`, then wait for `/system_stats` |
 | ollama | `/api/ps` (`size_vram`, `expires_at`) | `POST /api/generate {model, keep_alive: 0}` | `POST /api/generate {model, keep_alive: <window>}` |
 | llama-cpp | `/props`, `/models` (router), busy from `/metrics`, else `/slots` | router: `POST /models/unload`; one model: none, or container `stop` with `evict_by: stop` | first request; container `start` |
+| vllm, sglang | `/v1/models`, busy from `/metrics` (vllm) or `/v1/loads` (sglang) | none (their release routes leave them unable to serve until woken): container `stop` with `evict_by: stop` | container `start` |
 | argus-http | `/health` (`vram_status`) | `POST /admin/unload` (lens has it; others add it) | first request, or `POST /admin/wake` |
 | external | `health_path` up/down; VRAM and idle from the node agent | none, or container `stop` with `evict_by: stop` (opt-in per service, and for admission an enforced policy rule) | container `start`; admission's stops are started again once no lease is active on the node (#29) |
 

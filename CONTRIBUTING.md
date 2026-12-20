@@ -8,7 +8,7 @@ Bug reports, ideas and pull requests are all welcome. If you are unsure about so
   template asks for your version, platform and the two `/health` outputs, which answer most questions.
 - **Security problems:** report them privately through the Security tab, as [SECURITY.md](SECURITY.md) describes.
 - **Platform reports are especially useful.** iris is tested on Linux. If you run it on Windows (Docker Desktop or
-  WSL 2), on an unusual GPU, or next to a service with no adapter (vLLM, llama.cpp, LM Studio), tell us what worked.
+  WSL 2), on an unusual GPU, or next to a service with no adapter (LM Studio, text-generation-webui), tell us what worked.
 
 ## Development
 

@@ -93,16 +93,57 @@ evicted, but is not restored if something else unloads it.
 
 This was tried against llama.cpp b13499 on CPU. Unloading has not yet been measured on a GPU.
 
+## vLLM and SGLang
+
+`adapter: vllm` reads [vLLM's server](https://docs.vllm.ai/)
+and `adapter: sglang` reads [SGLang's](https://docs.sglang.ai/):
+
+```yaml
+services:
+  - { id: vllm, node: gpu0, adapter: vllm, base_url: "http://127.0.0.1:8000", container: vllm, evict_by: stop }
+  - { id: sglang, node: gpu0, adapter: sglang, base_url: "http://127.0.0.1:30000", container: sglang, evict_by: stop }
+```
+
+`base_url` is the server's root, without `/v1`. With `--api-key`, set `token_env` to the name of a variable holding
+the key. Set `container`, as for any service: without it the memory shows as a `pid-<pid>` process. Each server is one
+resident, and `detail.models` names what it serves, LoRA adapters included. A lease may name one
+(`vllm:Qwen/Qwen3-8B`).
+
+| | vLLM | SGLang |
+|---|---|---|
+| Model | `GET /v1/models` | `GET /v1/models` |
+| Busy: requests running and waiting | `GET /metrics` | `GET /v1/loads` (no launch flag needed) |
+| Evict | only `evict_by: stop` | only `evict_by: stop` |
+
+A server that does not answer, or whose counts cannot be read, counts as busy and is never evicted. That includes a
+vLLM started with `--disable-log-stats`, which publishes no counts, and an SGLang release without `/v1/loads`.
+
+**iris frees their memory only by stopping the container** (`evict_by: stop`, with what it requires, below). Without it
+iris reports the server and never evicts it. Both servers can release VRAM while running, and iris calls neither route:
+
+- vLLM's sleep mode (`POST /sleep`, `/wake_up`) and SGLang's `/release_memory_occupation` leave the server unable to
+  answer until it is told to wake. Clients send their requests straight to the server, not through iris, so nothing
+  would wake it for them.
+- vLLM has these routes only when started with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`, which also exposes
+  other development routes, and `--api-key` does not cover them. SGLang's need an admin API key.
+
+If something else puts a vLLM to sleep with its weights off the GPU, iris shows the resident as `cpu`, with the model
+under `detail.sleeping`, and leaves it alone. iris does not wake it, so a lease on it is still granted and its requests
+wait until you do. SGLang has no route that says it has released its memory, so it shows as loaded.
+
+Neither adapter has been tried against a real server yet. Their requests and replies follow the source of vLLM v0.35.0
+and SGLang v1.0.0, and the tests use replies written from it.
+
 ## Workloads without their own adapter
 
-iris has five adapters: `comfyui`, `ollama`, `llama-cpp`, `argus-http` (services that implement the Argus resident
-contract) and `external` (anything else with an HTTP health check). vLLM, LM Studio, text-generation-webui,
+iris has seven adapters: `comfyui`, `ollama`, `llama-cpp`, `vllm`, `sglang`, `argus-http` (services that implement the Argus resident
+contract) and `external` (anything else with an HTTP health check). LM Studio, text-generation-webui,
 a training job and the like use `external`:
 
 ```yaml
 services:
-  - { id: vllm, node: gpu0, adapter: external, base_url: "http://127.0.0.1:8000", health_path: /health,
-      container: vllm }
+  - { id: lmstudio, node: gpu0, adapter: external, base_url: "http://127.0.0.1:1234", health_path: /v1/models,
+      container: lmstudio }
   - { id: webui, node: gpu0, adapter: external, base_url: "http://127.0.0.1:7860", health_path: / }
 ```
 

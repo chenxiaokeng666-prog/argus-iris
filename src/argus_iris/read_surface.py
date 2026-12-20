@@ -59,7 +59,9 @@ class ServiceEntry(BaseModel):
 
     id: str = Field(description="What POST /services/{id}/warm takes.")
     node: str
-    adapter: str = Field(description="comfyui, ollama, llama-cpp, argus-http or external; a later minor may add one.")
+    adapter: str = Field(
+        description="comfyui, ollama, llama-cpp, vllm, sglang, argus-http or external; a later minor may add one."
+    )
     base_url: str
     container: str | None = None
     origin: Literal["config", "tenant", "operator"] = Field(

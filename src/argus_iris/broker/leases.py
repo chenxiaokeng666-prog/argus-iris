@@ -85,7 +85,7 @@ from pydantic import BaseModel
 
 from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.policy import Policy
-from argus_iris.broker.resident_facts import no_unload
+from argus_iris.broker.resident_facts import ONE_PER_SERVER, no_unload
 from argus_iris.models import NodeState, Resident, ResidentSource, ServiceState
 
 log = structlog.get_logger("argus_iris.leases")
@@ -216,9 +216,9 @@ def _model_key(name: str | None) -> str | None:
 
 
 def _model_keys(r: Resident) -> set[str | None]:
-    """The models *r* has loaded, as :func:`_model_key` compares them. A llama-server is one resident with no model of
-    its own: its ``detail.models`` names them."""
-    names = r.detail.get("models", []) if r.source == ResidentSource.LLAMA_CPP else [r.model]
+    """The models *r* has loaded, as :func:`_model_key` compares them. A llama-server, vLLM or SGLang is one resident
+    with no model of its own: its ``detail.models`` names them."""
+    names = r.detail.get("models", []) if r.source in ONE_PER_SERVER else [r.model]
     return {_model_key(n) for n in names} - {None}
 
 
@@ -340,9 +340,7 @@ def candidates(
 
     def order(svc) -> tuple[bool, int, bool]:
         state, st = nodes.get(svc.node), state_of(svc)
-        warm = bool(
-            model and state and any(r.service == svc.id and _model_key(r.model) == model for r in state.residents)
-        )
+        warm = bool(model and state and any(r.service == svc.id and model in _model_keys(r) for r in state.residents))
         return (not (st and st.up), load.get(svc.id, 0), not warm)  # stable sort keeps config order within a group
 
     services.sort(key=order)
@@ -1298,7 +1296,7 @@ class LeaseBook:
 
     def _use_key(self, rec: LeaseRecord) -> str:
         placed = self._services.get(rec.lease_id)
-        if placed and any(s.id == placed and s.adapter == "llama-cpp" for s in self.config.services):
+        if placed and any(s.id == placed and s.adapter in ONE_PER_SERVER for s in self.config.services):
             return placed  # one resident for the whole server, whatever model the lease names
         return _model_key(target_model(rec.target)) or placed or target_service(rec.target)
 

@@ -32,8 +32,8 @@ are handed over one at a time (#6).
   idle-kill stops its container, and so may admission when a lease needs the room, both only while the matching rule
   is enforced (a rule with nothing but ``enforce: true`` opts it into admission alone). One admission stopped is
   warmed again (the agent starts it) once no lease is active on its node and the node can admit it. A llama-server
-  that is not a router is treated the same way: it has no unload route. A pinned llama-cpp resident is never evicted,
-  but iris does not restore one.
+  that is not a router, a vLLM and an SGLang are treated the same way: iris calls no unload route on them. A pinned
+  llama-cpp, vllm or sglang resident is never evicted, but iris does not restore one.
 """
 
 from __future__ import annotations
