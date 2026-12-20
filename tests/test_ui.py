@@ -133,6 +133,7 @@ def test_a_stale_registry_read_neither_drops_a_new_node_nor_overwrites_newer_dat
             "const renderNode = renderRegistry, renderSummary = renderRegistry, scheduleRegistry = () => {};",
             "const fetch = (p) => new Promise((ok) => pending.push((names) => ok({ ok: true,",
             "  json: async () => (p === 'registry' ? { nodes: names.map((name) => ({ name })) } : names) })));",
+            "const readRegistry = async () => (await fetch('registry')).json();",
             body,
             "const handlers = {",
             handler,
@@ -172,6 +173,7 @@ def test_forgetting_the_last_node_clears_the_summary() -> None:
             "const renderSummary = () => summaries.push([...nodes.keys()]);",
             "let emptyShown = 0; const showNoNodes = () => emptyShown++;",
             "const fetch = async (p) => ({ ok: true, json: async () => (p === 'registry' ? { nodes: [] } : []) });",
+            "const readRegistry = async () => (await fetch('registry')).json();",
             body,
             "loadRegistry().then(() => console.log(JSON.stringify({ nodes: [...nodes.keys()], summaries, emptyShown })));",
         ]
@@ -324,7 +326,7 @@ def test_a_pasted_urls_path_is_kept(adapter: str, pasted: str, base_url: str, he
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run pair.js's refresh")
-def test_pair_refresh_still_renders_when_registry_is_an_error() -> None:
+def test_pair_refresh_still_renders_when_nodes_is_an_error() -> None:
     src = (resources.files("argus_iris") / "ui" / "pair.js").read_text()
     script = "\n".join(
         [

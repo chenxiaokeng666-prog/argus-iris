@@ -69,9 +69,9 @@ onTokenChange(({ proxied }) => {
 
 async function refresh() {
   const read = (path) => fetch(api(path)).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  const [health, registry] = await Promise.all([read("health"), read("registry")]);
+  const [health, nodes] = await Promise.all([read("health"), read("nodes")]);
   state.version = health?.version ?? "";
-  if (Array.isArray(registry?.nodes)) suggest(nameField, freeName(registry.nodes.map((n) => n.name)));
+  if (Array.isArray(nodes)) suggest(nameField, freeName(nodes.map((n) => n.name)));
   render();
 }
 

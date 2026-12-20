@@ -3,7 +3,7 @@
 // re-read when a node changes (debounced) and every 20 s. The broker decides; this page only shows, and asks for a
 // warm, an evict or a forget.
 
-import { askToken, authedFetch, hasToken, onTokenChange, setBrokerToken, setProxied } from "./token.js";
+import { askToken, authedFetch, brokerAcceptsWrites, getToken, hasToken, onTokenChange, setBrokerToken, setProxied } from "./token.js";
 
 const api = (path) => new URL(`../${path}`, location.href);
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -14,9 +14,8 @@ const nodes = new Map(); // name -> NodeState (latest)
 const leases = new Map(); // lease_id -> LeaseRecord, queued or granted only
 const order = []; // node names in config order
 const colours = new Map(); // node -> Map(service -> slot), grows only: colour follows the service, never its rank
-let config = null;
 let services = null; // GET /services: every service, configured and registered (null until first read)
-let registry = null; // GET /registry: tenants (with placements) and nodes (with origin)
+let registry = null; // GET /registry: tenants (with placements) and nodes (with origin). `locked` without a token.
 let directory = null; // GET /directory: every argus.peer-labelled container and configured peer, with health
 
 // ---------- formatting ----------
@@ -68,7 +67,7 @@ function slotFor(node, service) {
   return m.get(service);
 }
 const colourVar = (slot) => `var(--dh-cat-${slot || SLOTS})`; // slot 0 ("other") alone gets the last colour
-const serviceList = () => services ?? config?.services ?? [];
+const serviceList = () => services ?? [];
 const serviceById = (id) => serviceList().find((s) => s.id === id);
 function seedColours(state) {
   // Known services first, in their order, so a service keeps its colour whether or not it is loaded.
@@ -452,7 +451,7 @@ function renderRegistry() {
   if (!services || !registry) return;
   const cnt = $("#count-services");
   cnt.textContent = String(services.length);
-  cnt.toggleAttribute("data-alert", registry.tenants.some((t) => t.placements.some((p) => p.reason)));
+  cnt.toggleAttribute("data-alert", services.some((s) => s.approved === false) || registry.tenants.some((t) => t.placements.some((p) => p.reason)));
 
   fill($("table.services-all tbody"), services.length ? services.map((s) => {
     const st = serviceState(s);
@@ -460,7 +459,9 @@ function renderRegistry() {
       ? el("td", {}, el("span", { class: "chip tenant", text: "registered" }),
         el("span", { class: "sub", text: s.tenant }), s.lapsed ? el("span", { class: "svc-err alert", text: "lapsed: kept while its container exists" }) : null)
       : el("td", {}, el("span", { class: "chip", text: "config" }));
-    const status = st
+    const status = s.approved === false
+      ? el("td", {}, el("span", { class: "svc-err alert", text: "awaiting an operator's approval" }))
+      : st
       ? el("td", {}, el("span", { class: st.up ? "status-up" : "status-down", text: st.up ? "up" : "down" }),
         st.crowded_out ? el("span", { class: "svc-err alert", text: `crowded out: needs ${gb(st.need_mb)}` }) : null)
       : el("td", { class: "meta", text: "not polled yet" });
@@ -485,19 +486,31 @@ function renderRegistry() {
     btn.addEventListener("click", () => forget(`tenants/${encodeURIComponent(t.tenant)}?purge=true`, `tenant:${t.tenant}`, btn, cell,
       `Forget ${t.tenant}?`, `Its registration and the ${t.placements.filter((p) => p.service).length} service(s) it brought go now. If it is still running it registers again within five minutes.`));
     cell.append(btn);
+    const pending = t.placements.filter((p) => p.approved === false);
+    if (pending.length) {
+      // The ids on these rows: the broker refuses if a service has changed since (ADR-0026).
+      const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
+        title: "let iris send requests to the services listed, at these addresses and paths" });
+      ok.addEventListener("click", () => approveTenant(t.tenant, pending, ok, cell));
+      cell.prepend(ok);
+    }
+    const prevApproval = lastResult.get(`approve:${t.tenant}`);
+    if (prevApproval) cell.append(prevApproval.cloneNode(true));
     return el("tr", {},
       el("td", {}, t.tenant, t.repo ? el("span", { class: "sub", text: t.repo }) : null),
       el("td", {}, t.placements.length
         ? el("ul", { class: "placements" }, ...t.placements.map((p) => el("li", {},
           el("strong", { text: p.resident }), " → ",
-          p.service ? `${p.node}/${p.service}` : p.covered_by ? `${p.node}: read by config's ${p.covered_by}` : el("span", { class: "why", text: p.reason }))))
+          p.service ? `${p.node}/${p.service}` : p.covered_by ? `${p.node}: read by config's ${p.covered_by}` : el("span", { class: "why", text: p.reason }),
+          p.approved === false ? approvalDetail(p) : null)))
         : el("span", { class: "meta", text: "no residents (leases only)" })),
       el("td", { class: "meta", text: t.kinds.join(", ") || "–" }),
       el("td", { class: "num" }, `${dur(since(t.seen_at))} ago`,
         t.lapsed ? el("span", { class: "sub", text: "lapsed" }) : null,
         t.needs_admin_token && !t.admin_token ? el("span", { class: "sub alert", text: "no admin token: its admin routes will refuse iris" }) : null),
       cell);
-  }) : noRows(5, "No tenant has registered yet. Services register when their cortex client starts, or with their first lease."));
+  }) : registry.locked ? [lockedRow(5)]
+    : noRows(5, "No tenant has registered yet. Services register when their cortex client starts, or with their first lease."));
 
   fill($("table.node-list tbody"), registry.nodes.map((n) => {
     const cell = el("td", { class: "actions" });
@@ -521,13 +534,45 @@ function renderRegistry() {
     const st = nodes.get(n.name);
     return el("tr", {},
       el("td", {}, n.name, st?.gpu ? el("span", { class: "sub", text: st.gpu.name }) : null),
-      el("td", {}, el("span", { class: n.origin === "agent" ? "chip tenant" : "chip", text: n.origin === "agent" ? "announced" : "config" })),
+      el("td", {}, registry.locked ? el("span", { class: "meta", text: "–" })
+        : el("span", { class: n.origin === "agent" ? "chip tenant" : "chip", text: n.origin === "agent" ? "announced" : "config" })),
       el("td", {}, el("code", { text: n.agent_url }),
         st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null,
         n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null),
       el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null ? "the agent does not list containers (older than this broker?)" : null }),
       cell);
   }));
+}
+
+// Where iris would send requests for a pending service, and which ones: what Approve allows.
+function approvalDetail(p) {
+  const s = services.find((x) => x.id === p.service);
+  const paths = s && ["health_path", "warm_path", "evict_path", "unload_path"]
+    .filter((k) => s[k]).map((k) => `${k.replace("_path", "")} ${s[k]}`);
+  return el("span", { class: "sub alert" }, "not approved: iris sends it nothing. ",
+    s ? el("code", { text: s.base_url }) : null, s ? ` ${paths.join(" · ")}` : null);
+}
+
+function lockedRow(cols) {
+  const btn = el("button", { type: "button", class: "btn ghost small", text: "Enter a token" });
+  btn.addEventListener("click", () => askToken(brokerAcceptsWrites() ? "caller" : "operator",
+    { label: "Registered tenants and where nodes came from need the broker or the operator token." }));
+  return el("tr", {}, el("td", { colSpan: cols, class: "none" }, "Needs a token. ", btn));
+}
+
+// GET /registry with whichever token this tab holds. Without one (or with a wrong one) the page still shows the nodes,
+// from the open /nodes, and says the rest needs a token. Behind ingress the proxy adds the token.
+async function readRegistry() {
+  let res = null;
+  for (const token of [getToken("operator"), getToken("caller"), null]) {
+    res = await fetch(api("registry"), token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+    if (res.ok) return res.json();
+    if (res.status !== 401 && res.status !== 403) throw new Error(`HTTP ${res.status}`);
+    if (!token) break;
+  }
+  const open = await fetch(api("nodes"));
+  if (!open.ok) throw new Error(`HTTP ${open.status}`);
+  return { locked: true, tenants: [], nodes: (await open.json()).map((n) => ({ name: n.name, agent_url: n.agent_url })) };
 }
 
 // The Suite view: one row per labelled service, healthiest problems first so a failing one is at the top.
@@ -571,9 +616,9 @@ async function loadRegistry() {
   const read = ++registryRead;
   const asOf = nodeEvents;
   try {
-    const [s, r, d] = await Promise.all([fetch(api("services")), fetch(api("registry")), fetch(api("directory"))]);
-    if (!s.ok || !r.ok) throw new Error(`HTTP ${s.ok ? r.status : s.status}`);
-    const [sBody, rBody, dBody] = await Promise.all([s.json(), r.json(), d.ok ? d.json() : null]);
+    const [s, rBody, d] = await Promise.all([fetch(api("services")), readRegistry(), fetch(api("directory"))]);
+    if (!s.ok) throw new Error(`HTTP ${s.status}`);
+    const [sBody, dBody] = await Promise.all([s.json(), d.ok ? d.json() : null]);
     if (read !== registryRead) return;
     [services, registry] = [sBody, rBody];
     directory = dBody; // an older broker has no directory: the Suite tab says so
@@ -669,6 +714,12 @@ async function approveNode(n, btn, cell) {
   if (ok !== null) loadRegistry();
 }
 
+async function approveTenant(tenant, pending, btn, cell) {
+  const ok = await runAction(`operator/tenants/${encodeURIComponent(tenant)}/approve`, `approve:${tenant}`, btn, cell,
+    { json: { approvals: pending.map((p) => p.approval) }, busyLabel: "Approving…", summary: () => "approved", kind: "operator" });
+  if (ok !== null) loadRegistry();
+}
+
 // ---------- token ----------
 // A broker with no caller token refuses every write: say so once and hide the buttons (CSS, body[data-writes]).
 $("#token-btn").addEventListener("click", () => askToken());
@@ -681,6 +732,17 @@ onTokenChange(({ token, broker, proxied }) => {
 });
 
 onTokenChange(({ broker }) => { document.body.dataset.operator = broker ? "on" : "off"; }, "operator");
+
+// A token typed or cleared changes what /registry shows.
+let heldTokens = `${getToken("caller")} ${getToken("operator")}`;
+for (const kind of ["caller", "operator"]) {
+  onTokenChange(() => {
+    const now = `${getToken("caller")} ${getToken("operator")}`;
+    if (now === heldTokens) return;
+    heldTokens = now;
+    scheduleRegistry(0);
+  }, kind);
+}
 
 // ---------- tabs ----------
 // Selection follows focus (arrow keys, Home, End). Hidden panels stay findable with find-in-page where supported.
@@ -840,9 +902,9 @@ window.addEventListener("pageshow", (e) => { if (e.persisted) location.reload();
 
 async function boot() {
   try {
-    const [h, c] = await Promise.all([fetch(api("health")).then((r) => r.json()), fetch(api("config")).then((r) => r.json())]);
-    config = c;
-    order.push(...Object.keys(c.nodes));
+    const [h, known] = await Promise.all([fetch(api("health")).then((r) => r.json()), fetch(api("nodes")).then((r) => r.json())]);
+    order.push(...known.map((n) => n.name).filter((n) => !order.includes(n)));
+    const admission = h.mode === "admission" ? "enforce" : "observe";
     $("#version").textContent = `v${h.version}`;
     setProxied(h.ingress);
     setBrokerToken(h.caller_token);
@@ -853,9 +915,9 @@ async function boot() {
     // No node in the config: the first one comes from an agent announcing itself, which may never happen. Say how.
     if (!order.length) showNoNodes();
     const mode = $("#mode");
-    mode.textContent = c.admission === "enforce" ? "admission · enforce" : "observe-only";
-    mode.dataset.mode = c.admission;
-    mode.title = c.admission === "enforce" ? "admission enforced: leases queue, spill and evict" : "observe-only: every lease is granted, and whether it would have fit is recorded";
+    mode.textContent = admission === "enforce" ? "admission · enforce" : "observe-only";
+    mode.dataset.mode = admission;
+    mode.title = admission === "enforce" ? "admission enforced: leases queue, spill and evict" : "observe-only: every lease is granted, and whether it would have fit is recorded";
   } catch (e) {
     $("#placeholder")?.replaceChildren(`Could not reach the broker: ${e}`);
   }
