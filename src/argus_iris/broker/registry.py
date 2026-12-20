@@ -213,6 +213,9 @@ class Registry:
         if old is None or old.agent_url != node.agent_url:
             self.verified_operator_nodes.discard(name)
             self.refused.pop(name, None)
+            # The old host's containers say nothing about the new one: placing tenants' services from them would send
+            # their admin tokens to an address that has reported nothing.
+            self.inventory.pop(name, None)
         self.operator_nodes[name] = node
         self._combine()
         self.save()

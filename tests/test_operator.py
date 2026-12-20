@@ -9,6 +9,7 @@ import time
 
 import httpx
 import pytest
+from argus_cortex.gpu_wire import TenantManifest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -18,6 +19,7 @@ from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.probe import probe
 from argus_iris.broker.state import Broker
 from argus_iris.cli import app as cli
+from argus_iris.models import ContainerEntry, PortMap
 from argus_iris.server.app import create_app
 
 OP = {"Authorization": "Bearer op-tok"}
@@ -498,3 +500,49 @@ def test_a_firewall_hint_does_not_paste_an_untrusted_source():
     assert "<the broker's address>" in text
     kept = " ".join(_firewall(11434, "192.0.2.10").try_)
     assert "192.0.2.10" in kept and "11434" in kept
+
+
+def _move(client: TestClient, url: str) -> None:
+    assert client.put("/operator/nodes/lab", json={"agent_url": url}, headers=OP).status_code == 200
+
+
+def test_a_moved_nodes_old_containers_do_not_send_a_tenants_token_to_the_new_address(env):
+    broker = make_broker()
+    client = client_for(broker)
+    _move(client, "http://192.168.1.20:9110")
+    manifest = TenantManifest.model_validate(
+        {
+            "tenant": "argus-echo",
+            "residents": [
+                {
+                    "name": "xtts",
+                    "adapter": "argus-http",
+                    "container": "argus-echo-xtts",
+                    "vram_mb": 2000,
+                    "admin_auth": True,
+                }
+            ],
+        }
+    )
+    broker.registry.register(manifest, token="echo-admin")
+    broker.registry.observe(
+        "lab",
+        [ContainerEntry(id="a" * 64, name="argus-echo-xtts", running=True, ports=[PortMap(private=8141, public=8141)])],
+    )
+    broker.reconcile()
+    svc = next(s for s in broker.config.services if s.id == "xtts")
+    assert svc.headers() == {"Authorization": "Bearer echo-admin"}
+
+    _move(client, "http://192.168.1.99:9110")  # nothing at the new address has reported anything yet
+    assert not [s for s in broker.config.services if s.id == "xtts"]
+
+
+@pytest.mark.parametrize(
+    ("source", "rendered"),
+    [("fe80::1%$(reboot)", "fe80::1"), ("fe80::%eth0;reboot/64", "fe80::/64"), ("10.0.0.0/24", "10.0.0.0/24")],
+)
+def test_a_firewall_hint_never_carries_an_ipv6_scope_id(source, rendered):
+    """The hint's commands are pasted into a root shell, and ipaddress keeps a scope id as free text."""
+    tries = probe_mod._firewall(8188, source).try_
+    assert f"from {rendered} to any port 8188" in tries[0]
+    assert not any("%" in t or "$(" in t or "reboot" in t for t in tries)

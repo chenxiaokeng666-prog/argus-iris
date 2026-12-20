@@ -72,7 +72,8 @@ def read_token(path: Path) -> str | None:
     """The token in *path*, or ``None`` when there is no file. Raises :class:`TokenFileRefused` for a file that is
     not a regular file of this user's, readable by nobody else, holding one token."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        # O_NONBLOCK: opening a FIFO with no writer would block before the regular-file check could refuse it.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None
     except OSError as exc:
