@@ -239,6 +239,8 @@ td.actions { text-align: end; }
   .svc-err.touch-hint { display: block; font-weight: normal; }
   .touch-only { display: block; }
   td.num .touch-hint, td.actions .touch-hint { margin-inline-start: auto; }
+  /* Said on an earlier row of this table: still read out, not printed again. */
+  .svc-err.touch-hint.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
 /* No button, no line about it. */
 body[data-writes="off"] td.actions .touch-hint:not([data-needs]),
@@ -257,16 +259,22 @@ td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs);
 .result.ok { color: var(--dh-success-ink); }
 .result.err { color: var(--dh-danger-ink); }
 
-/* Narrow: each row becomes a card, every cell labelled with its column (data-label, set from the header row). */
+/* Narrow: each row becomes a card of two columns, every cell labelled with its column (data-label, set from the header
+   row). The name, the buttons and anything with more than one short value take the whole width. */
 @container (width < 34rem) {
-  table, thead, tbody, tr, td { display: block; }
+  table, thead, tbody, td { display: block; }
+  tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: .75rem; align-items: start; }
   caption { display: block; }
   thead { display: none; }
   tbody tr { padding-block: .5rem; border-block-end: 1px solid var(--dh-border); }
   tbody tr:last-child { border-block-end: 0; }
   tbody tr:hover td { background: none; }
-  td { border: 0; padding: .15rem 0; white-space: normal; text-align: start; }
-  td.num, td.actions { text-align: start; }
+  td { border: 0; padding: .15rem 0; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+  td.num, td.actions, td.state { text-align: start; white-space: normal; }
+  tbody th, td:is(:first-child, .actions, .manage-actions, .progress-cell), td:has(code, ul, .sub, .result, .svc-err:not(.touch-hint)) {
+    grid-column: 1 / -1;
+  }
+  td[data-empty] { display: none; }
   td[data-label]:not(:first-child)::before {
     content: attr(data-label) ": "; color: var(--dh-muted); font-size: var(--dh-text-2xs);
   }
@@ -274,6 +282,10 @@ td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs);
   td:first-child { font-weight: 600; }
   td:empty { display: none; }
   td.num .touch-hint, td.actions .touch-hint { margin-inline-start: 0; }
+}
+/* A printed hint needs the card's width too. */
+@media (hover: none), (pointer: coarse) {
+  @container (width < 34rem) { td:has(.touch-hint:not(.said)) { grid-column: 1 / -1; } }
 }
 
 /* ---------- connect ---------- */

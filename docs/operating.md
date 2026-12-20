@@ -154,7 +154,8 @@ every minute (`POST /nodes`, authenticated with the agent token) and becomes a n
 (`IRIS_AGENT_URL` overrides that). Configured nodes win on name; `DELETE /nodes/{name}` forgets an announced one. An announced node keeps its address,
 lapsed or not: if a host's address changes (a re-IP, a new DHCP lease, often without `IRIS_AGENT_URL`), its
 announcements get a 409 and the node stays lapsed until it is forgotten (ADR-0012). `/registry` shows the last refused
-announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten. Forgetting needs the operator token
+announcement on the node (`refused`: its URL, when, how many since), until the node is forgotten; the dashboard shows it on the node's row under **Services** > **Nodes**
+and marks the tab. Forgetting needs the operator token
 (`IRIS_OPERATOR_TOKEN`, ADR-0020); without one, stop the broker and remove the node from `registrations.json`.
 
 **Approve a new node before its services need an admin token** ([ADR-0021](adr/0021-an-operator-approves-an-announced-node-before-it-gets-admin-tokens.md)). An
