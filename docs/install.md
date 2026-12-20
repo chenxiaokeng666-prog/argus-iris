@@ -104,6 +104,17 @@ docker compose restart broker
 `admission: observe` in `iris.yaml` is a separate switch. Set it to `enforce` once the dashboard's "would it fit"
 answers look right, and leases that do not fit will wait.
 
+## Upgrade
+
+In the same directory, fetch `compose.yaml` again, since a release can change more than the image, then pull and
+restart. Your `iris.yaml`, `policy.yaml`, `.env` and tokens stay as they are. Read the release's notes in the
+[CHANGELOG](../CHANGELOG.md) first. If you edited `compose.yaml`, make your changes again in the new one.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/smk762/argus-iris/main/deploy/standalone/compose.yaml
+docker compose pull && docker compose up -d
+```
+
 ## Settings
 
 The standalone `compose.yaml` reads these from a `.env` file beside it. Run `docker compose up -d` after a change.
