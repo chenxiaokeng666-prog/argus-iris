@@ -46,7 +46,7 @@ The records below were backfilled from `CLAUDE.md`, `DESIGN.md` and merged PRs (
 | [0022](0022-ask-lower-classes-to-yield-and-end-them-after-a-grace.md) | A waiting higher class asks preemptible leases to yield, and ends them after a grace, only when switched on | proposed | 2026-12-20 |
 | [0023](0023-answer-only-to-private-host-names.md) | The broker and agent answer only to names nobody outside the network can point at them | accepted | 2026-12-20 |
 | [0024](0024-admin-reads-and-agent-snapshots-need-a-token.md) | The routes that describe the install, and the agent's snapshot, need a token | accepted | 2026-12-20 |
-| [0025](0025-an-operator-approves-a-tenants-services.md) | A tenant's service gets no request until an operator approves where it is and which paths it uses | accepted | 2026-12-20 |
-| [0026](0026-an-approval-covers-the-lease-targets-a-service-claims.md) | An approval covers where a tenant's service is, which paths it uses and which lease targets it claims | proposed | 2026-12-20 |
+| [0025](0025-an-operator-approves-a-tenants-services.md) | A tenant's service gets no request until an operator approves where it is and which paths it uses | superseded | 2026-12-20 |
+| [0026](0026-an-approval-covers-the-lease-targets-a-service-claims.md) | An approval covers where a tenant's service is, which paths it uses and which lease targets it claims | accepted | 2026-12-20 |
 
 `0000-template.md` is cortex's template, not a decision; its link to ADR-0001 points at cortex's record.
