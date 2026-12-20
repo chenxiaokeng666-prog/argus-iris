@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 _SPEC = importlib.util.spec_from_file_location("sync_brand", ROOT / "scripts" / "sync_brand.py")
 assert _SPEC is not None and _SPEC.loader is not None
@@ -161,3 +163,57 @@ def test_a_drive_relative_path_is_not_placed(tmp_path: Path) -> None:
     assert sync_brand._placed(tmp_path, "C:evil.txt") is None
     assert sync_brand._placed(tmp_path, "C:/evil.txt") is None
     assert sync_brand._placed(tmp_path, "icon.svg") == tmp_path / "icon.svg"
+
+
+def test_git_is_waited_on_with_a_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    seen: dict[str, object] = {}
+
+    def hang(*_args, **kwargs):  # noqa: ANN002, ANN003
+        seen.update(kwargs)
+        raise subprocess.TimeoutExpired(cmd="git", timeout=kwargs.get("timeout") or 0)
+
+    monkeypatch.setattr(sync_brand.subprocess, "run", hang)
+    with pytest.raises(SystemExit, match="timed out"):
+        sync_brand._git(tmp_path, "rev-parse", "HEAD")
+    assert seen.get("timeout") == 30
+
+
+def test_sync_replaces_a_symlinked_destination_file(tmp_path: Path) -> None:
+    cortex = tmp_path / "cortex"
+    source = cortex / sync_brand.SOURCE_PATH
+    for dest_rel, src_rel in sync_brand.COPY.items():
+        path = source / src_rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(f"<{dest_rel}>\n".encode())
+    (source / "argus-iris-mono.svg").write_bytes(b"<mono>\n")
+    (source / "favicon" / "icon-192.png").write_bytes(b"<192>\n")
+    subprocess.run(["git", "init", "-q"], cwd=cortex, check=True)
+    subprocess.run(["git", "add", "brand"], cwd=cortex, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=brand-test@example.com",
+            "-c",
+            "user.name=brand-test",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "brand",
+        ],
+        cwd=cortex,
+        check=True,
+    )
+    repo = tmp_path / "iris"
+    dest = repo / sync_brand.DEST
+    dest.mkdir(parents=True)
+    outside = tmp_path / "outside.svg"
+    outside.write_bytes(b"<outside>\n")
+    (dest / "icon.svg").symlink_to(outside)
+    sync_brand.sync(cortex, repo)
+    copied = dest / "icon.svg"
+    assert not copied.is_symlink() and copied.is_file()
+    assert copied.read_bytes() == b"<icon.svg>\n"
+    assert outside.read_bytes() == b"<outside>\n"
