@@ -28,7 +28,8 @@ class ServiceReading:
     queue_running: int | None = None
     queue_pending: int | None = None
     models: list[ModelReading] = field(default_factory=list)
-    available: list[str] | None = None  # servable without a pull (Ollama: /api/tags; vLLM, SGLang: served); None: unknown
+    # servable without a pull (Ollama: /api/tags; vLLM, SGLang: what they serve); None: unknown
+    available: list[str] | None = None
     detail: dict = field(default_factory=dict)
 
 
