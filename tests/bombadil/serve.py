@@ -348,6 +348,14 @@ async def seed(app) -> None:  # noqa: ANN001
             for r in ok:
                 if r.status_code >= 400:
                     raise RuntimeError(f"seed: {r.request.method} {r.request.url.path} -> {r.status_code} {r.text}")
+            # Another host asking for the announced node's name: refused, and shown on its row.
+            refused = await c.post(
+                "/nodes",
+                json={"name": "spare", "agent_url": "http://spare-2:9110"},
+                headers={"Authorization": f"Bearer {AGENT_TOKEN}"},
+            )
+            if refused.status_code != 409:
+                raise RuntimeError(f"seed: a second address for a held node -> {refused.status_code} {refused.text}")
         finally:
             del os.environ["ARGUS_GPU_BROKER_TOKEN"], os.environ["IRIS_OPERATOR_TOKEN"]
             if token is not None:

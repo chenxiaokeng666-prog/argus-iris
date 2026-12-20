@@ -259,3 +259,39 @@ def test_what_was_added_on_the_manage_tab_is_not_labelled_config(tmp_path: Path)
         registry={"tenants": [], "nodes": [node]},
     )
     assert out == ["added here", "added here"]
+
+
+def test_a_refused_announcement_is_shown_on_its_node_and_marks_the_tab(tmp_path: Path) -> None:
+    """#221: ``refused`` on a ``/registry`` node."""
+    refused = {"agent_url": "http://other:9110", "at": "2026-01-01T00:00:00Z", "count": 3}
+    node = {"name": "spare", "agent_url": "http://spare:9110", "origin": "agent", "approved": True, "containers": 1}
+    script = """
+        const count = document.getElementById("count-services");
+        return [rows("table.node-list tbody")[0][2], count.hasAttribute("data-alert")];
+        """
+    agent, alert = dashboard(tmp_path, script, registry={"tenants": [], "nodes": [node | {"refused": refused}]})
+    assert "refused an announcement from http://other:9110 " in agent and "(3 refused in all)" in agent
+    assert alert
+    agent, alert = dashboard(tmp_path, script, registry={"tenants": [], "nodes": [node | {"refused": None}]})
+    assert agent == "http://spare:9110" and not alert
+
+
+def test_a_card_leaves_out_empty_values_and_says_a_buttons_hint_once_per_table(tmp_path: Path) -> None:
+    """#222: a repeated hint keeps its words for a screen reader (``said`` is only out of sight)."""
+    residents = [
+        {"id": f"gpu0/{n}", "service": n, "source": "comfyui", "vram_mb": mb, "busy": False}
+        for n, mb in (("a", 2), ("b", 1))
+    ]
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node(residents=residents))});
+        const table = document.querySelector("#node-gpu0 table.residents");
+        const empty = [...table.querySelectorAll("td[data-empty]")].map((td) => td.dataset.label);
+        const hints = [...table.querySelectorAll(".touch-hint")].map((e) => e.className);
+        return [empty, hints];
+        """,
+    )
+    assert out == [["Model", "Idle"] * 2, ["svc-err touch-hint", "svc-err touch-hint said"]]
+    css = (resources.files("argus_iris") / "ui" / "app.css").read_text(encoding="utf-8")
+    assert ".svc-err.touch-hint.said { position: absolute;" in css and "td[data-empty] { display: none; }" in css

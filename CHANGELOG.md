@@ -40,6 +40,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   otherwise fit asks preemptible leases of a lower class to yield, and a lease that does not ends `yield_grace_s`
   (120 s) after it was told, while ending it would still make room. Off by default, where iris only logs whom it would ask (`lease_would_yield`,
   `iris_lease_preemptions_total`). See ADR-0022.
+- Dashboard: a node whose name another agent asked for from a second address says so on its row under
+  **Services** > **Nodes**, and the **Services** tab is marked (#221).
 - Docs: [home-assistant.md](docs/home-assistant.md) says what to open when Home Assistant is on its own VLAN (one
   broker per fleet, the connections each layout needs, TLS across the boundary, zeroconf not crossing subnets), and
   [operating.md](docs/operating.md) has an upgrade order from 0.2.x and a `registrations_unreadable` entry.
@@ -55,6 +57,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - Dashboard on a phone: the Manage lists name their columns, the header scrolls away instead of covering the page,
   and **Copy** no longer sits on top of a long line. Empty tables, the pairing form and the token dialog say or
   style what was missing.
+- Dashboard on a phone: cards hold two columns of values and leave out empty ones, and on a touch screen a button's
+  explanation is printed once per table instead of on every row (#222).
 
 ## [0.5.0] - 2026-12-16
 

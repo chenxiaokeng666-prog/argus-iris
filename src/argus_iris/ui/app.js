@@ -45,6 +45,8 @@ function el(tag, props = {}, ...kids) {
 }
 // A line only a touch screen shows, for an explanation a title tooltip gives a cursor (app.css .touch-hint).
 const touchHint = (text) => el("span", { class: "svc-err touch-hint", text });
+// The same, for a button's or a column's words, which repeat down a table: fill() prints each once per table.
+const onceHint = (text) => el("span", { class: "svc-err touch-hint", "data-once": "", text });
 const noRows = (cols, text) => [el("tr", {}, el("td", { colSpan: cols, class: "none", text }))];
 
 // Narrow tables stack into cards; each cell carries its column's name for the label the CSS prints.
@@ -52,11 +54,21 @@ function labelCells(table) {
   const heads = [...table.tHead.rows[0].cells].map((th) => th.textContent.trim());
   for (const row of table.tBodies[0].rows) {
     // A button names itself: a card prints no "Actions:" before it, or before an empty cell whose button is hidden.
-    [...row.cells].forEach((td, i) => { if (td.colSpan === 1 && heads[i] && heads[i] !== "Actions") td.dataset.label = heads[i]; });
+    [...row.cells].forEach((td, i) => {
+      if (td.colSpan !== 1 || !heads[i] || heads[i] === "Actions") return;
+      td.dataset.label = heads[i];
+      if (td.textContent === "–") td.dataset.empty = ""; // a card leaves it out
+    });
   }
 }
 function fill(tbody, rows) {
   tbody.replaceChildren(...rows);
+  // A repeat stays in the page for a screen reader, out of sight (app.css .said).
+  const said = new Set();
+  for (const hint of tbody.querySelectorAll(".touch-hint[data-once]")) {
+    if (said.has(hint.textContent)) hint.classList.add("said");
+    said.add(hint.textContent);
+  }
   labelCells(tbody.closest("table"));
 }
 
@@ -213,7 +225,7 @@ function evictCell(r) {
       : "free its VRAM (to CPU where the service can, else unload)" });
   btn.addEventListener("click", () => runAction(`residents/${r.id.split("/").map(encodeURIComponent).join("/")}/evict`, r.id,
     btn, cell, { busyLabel: stop ? "Stopping…" : "Evicting…", summary: evictSummary }));
-  cell.append(btn, touchHint(btn.title));
+  cell.append(btn, onceHint(btn.title));
   const prev = lastResult.get(r.id);
   if (prev) cell.append(prev.cloneNode(true));
   return cell;
@@ -228,7 +240,7 @@ function warmCell(id) {
   const btn = el("button", { type: "button", class: "btn ghost small", "data-act": "warm", text: "Warm", title: warmHint(c) });
   btn.addEventListener("click", () => runAction(`services/${encodeURIComponent(id)}/warm`, `warm:${id}`, btn, cell,
     { busyLabel: "Warming…", summary: warmSummary }));
-  cell.append(btn, touchHint(btn.title));
+  cell.append(btn, onceHint(btn.title));
   const prev = lastResult.get(`warm:${id}`);
   if (prev) cell.append(prev.cloneNode(true));
   return cell;
@@ -246,11 +258,11 @@ function renderServices(node, state) {
     const status = el("td", {}, el("span", { class: s.up ? "status-up" : "status-down", text: s.up ? "up" : "down" }),
       s.error ? el("span", { class: "svc-err", text: s.error }) : null,
       s.crowded_out ? el("span", { class: "svc-err alert", title: CROWDED, text: `needs ${gb(s.need_mb)}, only ${gb(s.room_mb)} can ever be free` }) : null,
-      s.crowded_out ? touchHint(CROWDED) : null);
+      s.crowded_out ? onceHint(CROWDED) : null);
     return el("tr", {},
       el("td", {}, s.id, c?.origin === "tenant" ? el("span", { class: "sub", text: `registered by ${c.tenant}` }) : null),
       el("td", { class: "meta", text: s.adapter }), status,
-      el("td", { class: "num", title: "running / pending", text: q }, q === "–" ? null : touchHint("running / pending")),
+      el("td", { class: "num", title: "running / pending", text: q }, q === "–" ? null : onceHint("running / pending")),
       warmCell(s.id));
   }) : noRows(5, "No services on this node. List ComfyUI, Ollama or others under services in iris.yaml."));
 }
@@ -466,7 +478,8 @@ function renderRegistry() {
   if (!services || !registry) return;
   const cnt = $("#count-services");
   cnt.textContent = String(services.length);
-  cnt.toggleAttribute("data-alert", services.some((s) => s.approved === false) || registry.tenants.some((t) => t.placements.some((p) => p.reason)));
+  cnt.toggleAttribute("data-alert", services.some((s) => s.approved === false) || registry.tenants.some((t) => t.placements.some((p) => p.reason))
+    || registry.nodes.some((n) => n.refused));
 
   fill($("table.services-all tbody"), services.length ? services.map((s) => {
     const st = serviceState(s);
@@ -499,14 +512,14 @@ function renderRegistry() {
     const btn = el("button", { type: "button", class: "btn ghost small", text: "Forget", title: FORGET_TENANT_HINT });
     btn.addEventListener("click", () => forget(`tenants/${encodeURIComponent(t.tenant)}?purge=true`, `tenant:${t.tenant}`, btn, cell,
       `Forget ${t.tenant}?`, `Its registration and the ${t.placements.filter((p) => p.service).length} service(s) it brought go now. If it is still running it registers again within five minutes.`));
-    cell.append(btn, touchHint(btn.title));
+    cell.append(btn, onceHint(btn.title));
     const pending = t.placements.filter((p) => p.approved === false);
     if (pending.length) {
       // The ids on these rows: the broker refuses if a service has changed since (ADR-0025).
       const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
         title: "let iris send requests to the services listed, at these addresses and paths" });
       ok.addEventListener("click", () => approveTenant(t.tenant, pending, ok, cell));
-      const hint = touchHint(ok.title);
+      const hint = onceHint(ok.title);
       hint.dataset.needs = "operator"; // hidden with its button (app.css)
       cell.prepend(ok, hint);
     }
@@ -536,7 +549,7 @@ function renderRegistry() {
         const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
           title: APPROVE_HINT });
         ok.addEventListener("click", () => approveNode(n, ok, cell));
-        const hint = touchHint(APPROVE_HINT);
+        const hint = onceHint(APPROVE_HINT);
         hint.dataset.needs = "operator"; // hidden with its button (app.css)
         cell.append(ok, hint);
       }
@@ -557,13 +570,18 @@ function renderRegistry() {
           text: { agent: "announced", operator: "added here" }[n.origin] ?? "config" })),
       el("td", {}, el("code", { text: n.agent_url }),
         st ? el("span", { class: `sub ${st.reachable ? "status-up" : "status-down"}`, text: st.reachable ? "up" : "unreachable" }) : null,
-        n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null),
+        n.approved === false ? el("span", { class: "sub alert", text: "not approved: its services get no admin token" }) : null,
+        n.refused ? refusedNote(n.refused) : null),
       // Locked rows come from /nodes, which carries no container count: that says nothing about the agent.
       el("td", { class: "num", text: n.containers ?? "–", title: n.containers == null && !registry.locked ? NO_CONTAINERS : null },
-        n.containers == null && !registry.locked ? touchHint(NO_CONTAINERS) : null),
+        n.containers == null && !registry.locked ? onceHint(NO_CONTAINERS) : null),
       cell);
   }) : noRows(5, "No GPU hosts yet. Add one on the Connect tab."));
 }
+
+// The last agent that asked for this node's name from another address (/registry `refused`), kept until a Forget.
+const refusedNote = (r) => el("span", { class: "sub alert" }, "refused an announcement from ", el("code", { text: r.agent_url }),
+  ` ${dur(since(r.at))} ago${r.count > 1 ? ` (${r.count} refused in all)` : ""}. If this node moved there, Forget it; if not, give that agent another name.`);
 
 // Everything Approve allows, from the same /registry row as the id it sends, never from another read.
 function approvalDetail(p) {
