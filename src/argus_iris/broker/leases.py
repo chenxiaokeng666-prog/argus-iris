@@ -569,7 +569,9 @@ class LeaseBook:
 
         By class, raised one class per ``AGING_S`` waited so nothing starves; within a class, the tenant holding the
         fewest grants first, so one busy tenant cannot hog it; then arrival. While preemption by priority is on, waiting
-        lifts a lease no higher than ``batch``: it never ties or passes a fresh ``interactive`` one.
+        lifts a lease no higher than ``batch``: it never ties or passes a fresh ``interactive`` one. A ``background``
+        lease aged to ``batch`` still goes after a ``batch`` one: ahead of it, its reservation would keep that request,
+        which may ask lower leases to yield, from asking anybody.
         """
         holding = Counter(o.tenant for o in self.leases.values() if o.state == "granted")
         ready = [r for r in self.leases.values() if r.state == "queued" and (not r.not_before or r.not_before <= now)]
@@ -579,10 +581,16 @@ class LeaseBook:
             rank = _rank(r.priority) - int((now - r.created_at).total_seconds() // AGING_S)
             return max(rank, ceiling) if ceiling is not None and r.priority in _YIELDING_CLASSES else rank
 
-        ready.sort(key=lambda r: (aged(r), holding[r.tenant], r.created_at))
+
+        def asked_for(r: LeaseRecord) -> int:
+            """Splits the tie at ``batch`` between the yielding classes; every other tie is as with preemption off."""
+            return _rank(r.priority) if ceiling is not None and r.priority in _YIELDING_CLASSES else 0
+
+        ready.sort(key=lambda r: (aged(r), asked_for(r), holding[r.tenant], r.created_at))
         return ready
 
     def _serve_queue(self, now: datetime) -> None:
+        told = dict(self._yield_by)  # grace clocks already running
         self._withdraw_asks()
         reserved: Counter[str] = Counter()  # node -> MB claimed by queued leases ahead
         for rec in self._queue(now):
@@ -597,6 +605,11 @@ class LeaseBook:
                 continue
             self._admit(rec, now, reserved)
         self._withdraw_asks()  # a waiter granted or moved to another node in this pass
+        # A lease taken over by another waiter in this pass was never off the hook: its grace runs on, not anew.
+        for holder_id, by in told.items():
+            if holder_id in self._preempt and (holder := self.leases.get(holder_id)) and holder.expires_at:
+                self._yield_by[holder_id] = by
+                holder.expires_at = min(holder.expires_at, by)
 
     def _admit(self, rec: LeaseRecord, now: datetime, reserved: Counter[str]) -> None:
         cands, why = self._candidates(rec)
@@ -631,6 +644,7 @@ class LeaseBook:
             _, _, c, victims, short = min(plans, key=lambda p: (p[0], p[1]))
             ids = [v.id for v in victims]
             self._evicting[rec.lease_id] = set(ids)
+            self._withdraw_asks(covered=rec.lease_id)  # the plan makes room with every lease still granted
             rec.node = c.node
             self._say(rec, f"evicting {', '.join(v.id.split('/', 1)[1] for v in victims)} on {c.node} for {short} MB")
             reserved[c.node] += rec.vram_mb
@@ -713,7 +727,9 @@ class LeaseBook:
         rest = [o for o in granted if o.lease_id not in gone]
         _, admissible = _fit(where.node, state, rec, rest, reserved, leaving)
         own = sum(max(0, o.vram_mb - _need(o, state, granted, leaving)) for o in released if o.target == IN_PROCESS)
-        short = _need(rec, state, rest, leaving) - (admissible or 0) - own
+        # A released in-process lease's memory is in `own`: its tenant must not be credited with holding it too.
+        claims = [o for o in granted if o.lease_id not in gone or o.target == IN_PROCESS]
+        short = _need(rec, state, claims, leaving) - (admissible or 0) - own
         if short <= 0:
             return []
         if self._evict is None:
@@ -853,15 +869,16 @@ class LeaseBook:
         if plan := self._preemption(rec, cands, now, granted, none):
             self._would_ask(rec, *plan)
 
-    def _withdraw_asks(self) -> None:
-        """Take back each ask whose waiting request is gone: released, dropped, granted, or moved to another node."""
+    def _withdraw_asks(self, covered: str | None = None) -> None:
+        """Take back each ask whose waiting request is gone: released, dropped, granted, or moved to another node.
+        Also those made for *covered*, a waiter that no longer needs them."""
         for holder_id, waiter_id in list(self._preempt.items()):
             holder, waiter = self.leases.get(holder_id), self.leases.get(waiter_id)
             if holder is None or holder.state != "granted":
                 self._preempt.pop(holder_id)
                 self._yield_by.pop(holder_id, None)
                 continue
-            if waiter is not None and waiter.state == "queued" and waiter.node == holder.node:
+            if waiter_id != covered and waiter and waiter.state == "queued" and waiter.node == holder.node:
                 continue
             self._preempt.pop(holder_id)
             if self._yield_by.pop(holder_id, None) and holder.last_heartbeat:

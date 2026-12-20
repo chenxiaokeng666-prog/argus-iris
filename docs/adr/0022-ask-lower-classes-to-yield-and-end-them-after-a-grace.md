@@ -43,16 +43,19 @@ is for a grant that fit nowhere and had nothing to evict.
 - The grace (`yield_grace_s`, 120 s) starts at the first heartbeat reply carrying the request, so a client is never
   ended before it could have known. The lease is not extended past it, ends `refused` ("preempted"), and a `resume` of
   it stays refused.
-- The request is withdrawn when the waiting lease is released, dropped, granted or moved to another node.
+- The request is withdrawn when the waiting lease is released, dropped, granted or moved to another node, or when an
+  eviction alone will make room for it. Where another waiting lease takes over the ask at once, the grace runs on.
 - After an asked lease ends, no further lease on that node is asked for `admission_min_idle_s + evict_confirm_s`, so
   NVML can show the memory ([ADR-0005](0005-confirm-an-eviction-by-nvml-not-the-services-word.md)) and admission can
   evict the model it left loaded.
-- While this is on, waiting raises no lease past `batch`.
+- While this is on, waiting raises no lease past `batch`, and a `background` lease aged to `batch` still goes after a
+  `batch` one: ahead of it, its reservation would keep that request from asking anybody.
 
 ## Consequences
 
 - Good: background work can run on idle capacity and give it back.
-- Bad: under steady `interactive` demand a `batch` or `background` lease can now wait indefinitely.
+- Bad: under steady `interactive` demand a `batch` or `background` lease can now wait indefinitely, and so can a
+  `background` one under steady `batch` demand.
 - Bad: footprints are declared, not learned, so iris can ask one lease too few (it asks again) or one too many.
 - Bad: a client that ignores the request keeps using memory after its lease ends; the waiter stays `queued` until NVML
   shows it free.
