@@ -28,7 +28,7 @@ import structlog
 from argus_cortex.gpu_wire import ResidentActionReply, ResidentBusyReply
 from pydantic import BaseModel, ValidationError
 
-from argus_iris.broker.config import ServiceConfig
+from argus_iris.broker.config import RegisteredService, ServiceConfig
 from argus_iris.broker.resident_facts import RESIDUAL_SLACK_MB, on_gpu
 from argus_iris.models import NodeState, Resident, ResidentSource
 
@@ -59,12 +59,20 @@ class WarmResult(BaseModel):
     detail: str | None = None
 
 
+def _require_approval(svc: ServiceConfig) -> None:
+    if isinstance(svc, RegisteredService) and not svc.approved:
+        raise ActionError(
+            f"{svc.id} is waiting for an operator to approve it (tenant {svc.tenant}): iris sends it nothing yet", 409
+        )
+
+
 async def _start_container(broker: Broker, svc: ServiceConfig) -> None:
     await container_action(broker, svc, "start")
 
 
 async def container_action(broker: Broker, svc: ServiceConfig, action: Literal["start", "stop", "restart"]) -> None:
     """Ask the node's agent to start, stop or restart *svc*'s container (the agent's own allowlist still applies)."""
+    _require_approval(svc)
     node = broker.config.nodes.get(svc.node)
     if node is None:
         raise ActionError(f"cannot {action} {svc.container}: node {svc.node!r} is not known", 409)
@@ -137,6 +145,7 @@ async def warm_service(
         raise ActionError(f"no service {service_id!r}", 404)
     if svc.adapter == "ollama":
         raise ActionError("an Ollama model is warmed by a lease naming it, not per service", 422)
+    _require_approval(svc)
     if not force:
         _warm_room(broker, svc)
     adapter = broker.adapter(svc.id)
@@ -282,6 +291,7 @@ async def evict_resident(
     svc = next((s for s in broker.config.services if s.id == resident.service), None)
     if svc is None:  # pragma: no cover - a non-process resident always comes from a configured service
         raise ActionError(f"no service {resident.service!r}", 404)
+    _require_approval(svc)
     if resident.busy:
         raise ActionError(f"{resident_id} is busy: nothing was done; retry after the work finishes", 409)
     action, route, body = _plan(svc, resident, mode)
@@ -390,6 +400,7 @@ async def set_keep_alive(broker: Broker, resident: Resident, keep_alive: str | i
     svc = next((s for s in broker.config.services if s.id == resident.service), None)
     if svc is None:  # a pin restored for a service the config no longer has
         raise ActionError(f"unknown service {resident.service!r} for {resident.model}", 404)
+    _require_approval(svc)
     body: dict = {"model": resident.model, "keep_alive": keep_alive}
     if ctx := resident.detail.get("context_length"):
         body["options"] = {"num_ctx": ctx}

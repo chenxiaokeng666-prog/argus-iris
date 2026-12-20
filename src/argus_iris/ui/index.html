@@ -152,6 +152,15 @@
               <span class="error-msg" id="pair-node-error">Error: use lower-case letters, digits, dots and dashes, starting with a letter or digit.</span>
             </div>
             <div class="field">
+              <label for="pair-address">The GPU machine's address on your network</label>
+              <span class="hint" id="pair-address-hint">The agent listens on this address only. It holds the Docker socket, so never
+                use a public one.</span>
+              <input id="pair-address" name="address" required autocomplete="off" spellcheck="false"
+                pattern="(?!0\.|127\.)((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})"
+                placeholder="192.168.1.20" aria-describedby="pair-address-hint" data-error="pair-address-error">
+              <span class="error-msg" id="pair-address-error">Error: enter the machine's IPv4 address, like 192.168.1.20.</span>
+            </div>
+            <div class="field">
               <label for="pair-broker">This broker's address, as the GPU machine reaches it</label>
               <input id="pair-broker" name="broker" required autocomplete="off" spellcheck="false" inputmode="url"
                 pattern="https?://(?!localhost|127\.|\[::1\])([A-Za-z0-9.\-]+|\[[0-9A-Fa-f:]+\])(:[0-9]{1,5})?(/[A-Za-z0-9._~\-]+)*/?"

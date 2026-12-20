@@ -45,6 +45,7 @@ from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily
 from pydantic import BaseModel, Field, ValidationError
 
 import argus_iris
+from argus_iris import guards
 from argus_iris.broker.actions import ActionError, EvictMode, EvictResult, WarmResult, evict_resident, warm_service
 from argus_iris.broker.advertise import Advertisement, Advertiser
 from argus_iris.broker.caller_token import NoAgentToken, ensure_caller_token, pairing_token
@@ -69,6 +70,12 @@ class NodeApproval(BaseModel):
     """An operator's approval of an announced node: for the agent URL they saw, not whichever holds the name now."""
 
     agent_url: str
+
+
+class TenantApproval(BaseModel):
+    """An operator's approval of a tenant's services: the ids ``GET /registry`` showed them (ADR-0025)."""
+
+    approvals: list[str] = Field(min_length=1, max_length=200)
 
 
 class NodeAnnouncement(BaseModel):
@@ -328,10 +335,21 @@ def create_app(
                     await task
             await broker.aclose()
 
-    app = FastAPI(title="argus-iris", version=argus_iris.__version__, lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: the docs pages run a script from a CDN on the dashboard's origin.
+    app = FastAPI(
+        title="argus-iris",
+        version=argus_iris.__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     behind_ingress = ingress()
     refuse = cross_site_refuse(config.trusted_origins)
     app.add_middleware(WriteGuard, refuse=same_host_allowed(refuse) if behind_ingress else refuse)
+    # Behind ingress the Host is whatever the user calls Home Assistant (ADR-0017), so it is checked there only when
+    # IRIS_ALLOWED_HOSTS says which names to expect.
+    guards.install(app, check_host=not behind_ingress or bool(guards.allowed_hosts()))
     app.state.broker = broker
 
     # /health is argus-cortex's ServiceHealth, with the broker's own fields beside it. `status` keeps its meaning:
@@ -432,6 +450,21 @@ def create_app(
         if not check_bearer(authorization, token):
             raise HTTPException(401, "bad or missing operator token", headers={"WWW-Authenticate": "Bearer"})
 
+    def check_reader(authorization: str | None) -> None:
+        """The config, policy, registry and tenant manifests say how this install is put together: the caller or the
+        operator token (ADR-0024), and closed while neither is set."""
+        held = [
+            t
+            for name in (config.caller_token_env, config.operator_token_env)
+            if (t := os.environ.get(name, "").strip())
+        ]
+        if not held:
+            raise HTTPException(
+                403, f"this route is closed: neither {config.caller_token_env} nor {config.operator_token_env} is set"
+            )
+        if not any([check_bearer(authorization, t) for t in held]):
+            raise HTTPException(401, "bad or missing bearer token", headers={"WWW-Authenticate": "Bearer"})
+
     def refuse_report_only() -> None:
         if report_only():
             raise HTTPException(403, "this broker is report-only (IRIS_REPORT_ONLY): it never acts")
@@ -513,8 +546,9 @@ def create_app(
         return {"tenant": tenant, "forgotten": purge, "lapsed": not purge}
 
     @app.get("/registry")
-    async def show_registry() -> dict:
+    async def show_registry(authorization: str | None = Header(default=None)) -> dict:
         """Registered tenants (where each resident landed, or why not) and every node with where it came from."""
+        check_reader(authorization)
         return {"tenants": broker.registry.describe_tenants(), "nodes": broker.registry.describe_nodes()}
 
     @app.get("/services")
@@ -651,6 +685,23 @@ def create_app(
             broker.reconcile()
         return {"node": name, "approved": True, "changed": changed}
 
+    @app.post("/operator/tenants/{tenant}/approve")
+    async def approve_tenant(
+        tenant: str, body: TenantApproval, authorization: str | None = Header(default=None)
+    ) -> dict:
+        """Let iris send requests to a tenant's services, at the addresses and paths the operator saw (ADR-0025). 409
+        when one of them has changed since."""
+        check_operator(authorization)
+        try:
+            changed = broker.registry.approve_tenant(tenant, body.approvals)
+        except KeyError:
+            raise HTTPException(404, f"no tenant {tenant!r}") from None
+        except OperatorConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if changed:
+            broker.reconcile()
+        return {"tenant": tenant, "approved": True, "changed": changed}
+
     @app.put("/operator/services/{service_id}")
     async def put_operator_service(
         service_id: str, body: dict, authorization: str | None = Header(default=None)
@@ -671,7 +722,9 @@ def create_app(
         try:
             svc = OperatorService.model_validate(fields)
         except ValidationError as exc:
-            raise HTTPException(422, json.loads(exc.json(include_url=False))) from exc
+            raise HTTPException(
+                422, json.loads(exc.json(include_url=False, include_input=False, include_context=False))
+            ) from exc
         try:
             status = broker.registry.put_operator_service(svc, token=token, keep_token=token is None)
         except OperatorConflict as exc:
@@ -709,7 +762,8 @@ def create_app(
         return PairingReply(source=found.source, token=found.token)
 
     @app.get("/tenants", response_model=list[TenantManifest])
-    async def tenants() -> list[TenantManifest]:
+    async def tenants(authorization: str | None = Header(default=None)) -> list[TenantManifest]:
+        check_reader(authorization)
         return list(leases.tenants.values())
 
     @app.post("/leases", response_model=LeaseStatus)
@@ -763,12 +817,14 @@ def create_app(
         return status_of(rec)
 
     @app.get("/policy")
-    async def show_policy() -> dict:
+    async def show_policy(authorization: str | None = Header(default=None)) -> dict:
+        check_reader(authorization)
         return json.loads(broker.policy.model_dump_json(by_alias=True))
 
     @app.get("/config")
-    async def show_config() -> dict:
+    async def show_config(authorization: str | None = Header(default=None)) -> dict:
         """The config file as loaded: registered services and announced nodes are on /services and /registry."""
+        check_reader(authorization)
         shown = config.model_copy(
             update={"services": broker.registry.file_services, "nodes": broker.registry.file_nodes}
         )

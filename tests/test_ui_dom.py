@@ -206,7 +206,7 @@ def test_the_other_tooltips_are_also_lines_for_touch_screens(tmp_path: Path) -> 
         const note = (id) => document.getElementById(id);
         return [hints, note("mode-note").textContent, note("report-note").textContent, note("report-note").hidden];
         """,
-        health=HEALTH | {"report_only": True},
+        health=HEALTH | {"report_only": True, "mode": "admission"},
     )
     hints, mode, report, report_hidden = out
     assert "tenant argus-echo: its own leases count this memory as theirs" in hints

@@ -399,7 +399,7 @@ async function load() {
       if (!r.ok) { show("manage-body"); return status(r.error, false); }
       view.data = r.json;
       // A service goes on any node iris knows, wherever it came from.
-      const reg = await fetch(api("registry")).then((x) => x.json()).catch(() => null);
+      const reg = await authedFetch(api("registry"), {}, OPERATOR).then((x) => (x?.ok ? x.json() : null)).catch(() => null);
       view.nodes = reg?.nodes?.map((n) => n.name) ?? [];
       show("manage-body");
       render();
