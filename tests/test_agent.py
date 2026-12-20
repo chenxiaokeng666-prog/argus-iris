@@ -411,6 +411,24 @@ def test_snapshot_inventory_and_ports_stay_behind_the_broker_token(host) -> None
         assert again.json()["inventory"]
 
 
+@pytest.mark.parametrize(
+    ("client_host", "headers", "shown"),
+    [
+        ("127.0.0.1", {}, True),
+        ("::1", {}, True),
+        ("192.0.2.7", {}, False),
+        ("127.0.0.1", {"X-Forwarded-For": "192.0.2.7"}, False),  # a proxy on this machine, asking for someone else
+        ("127.0.0.1", {"Forwarded": "for=192.0.2.7"}, False),
+    ],
+)
+def test_a_token_less_agent_shows_its_inventory_to_this_machine_only(host, client_host, headers, shown) -> None:
+    agent = make_agent(host, FakeDocker(), token=None)
+    app = create_app(agent=agent, poll=False)
+    with TestClient(app, base_url="http://127.0.0.1", client=(client_host, 5000)) as client:
+        client.portal.call(agent.poll_once)
+        assert bool(client.get("/snapshot", headers=headers).json()["inventory"]) is shown
+
+
 def test_snapshot_needs_the_read_token_once_the_agent_has_a_token(host) -> None:
     agent = make_agent(host, FakeDocker())
     with TestClient(create_app(agent=agent, poll=False)) as client:
