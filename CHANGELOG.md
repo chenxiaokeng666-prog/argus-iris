@@ -4,17 +4,7 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ## [Unreleased]
 
-### Changed
-
-- The deploy scripts moved from `.octopus/scripts/` to [scripts/deploy/](scripts/deploy/): they need no Octopus. Change
-  any path of your own that names the old place.
-
-### Fixed
-
-- Resuming (or forgetting) a queued lease no longer drops its eviction from the book while the eviction is still
-  running. A lease for the model being unloaded was granted as if it were loaded, and could not fit once it was gone.
-
-## [0.6.0] - not yet released
+## [0.6.0] - 2026-12-20
 
 ### Security: read before upgrading
 
@@ -58,6 +48,8 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Fixed
 
+- Resuming (or forgetting) a queued lease no longer drops its eviction from the book while the eviction is still
+  running. A lease for the model being unloaded was granted as if it were loaded, and could not fit once it was gone.
 - A lease naming a model is no longer placed on a single-model llama.cpp server that serves another one while a server
   that does is configured (#232).
 - A lease that names a model on a ComfyUI, argus-http or external service (`comfyui:flux`) now counts as using that
@@ -73,6 +65,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   style what was missing.
 - Dashboard on a phone: cards hold two columns of values and leave out empty ones, and on a touch screen a button's
   explanation is printed once per table instead of on every row (#222).
+
+### Changed
+
+- The deploy scripts moved from `.octopus/scripts/` to [scripts/deploy/](scripts/deploy/): they need no Octopus. Change
+  any path of your own that names the old place.
 
 ## [0.5.0] - 2026-12-16
 
