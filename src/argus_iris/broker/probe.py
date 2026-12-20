@@ -88,9 +88,11 @@ def _command_source(source: str | None) -> str:
         except ValueError:
             net = None
         if net is not None:
+            # An IPv6 scope id ("fe80::1%...") is free text that ipaddress keeps: rebuild from the number to drop it.
+            address = type(net.network_address)(int(net.network_address))
             if net.prefixlen == net.max_prefixlen:
-                return str(net.network_address)
-            return str(net)
+                return str(address)
+            return f"{address}/{net.prefixlen}"
     return "<the broker's address>"
 
 

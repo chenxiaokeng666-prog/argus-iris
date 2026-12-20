@@ -326,8 +326,8 @@ class Broker:
             self._fetch_snapshot(cfg), *(self._adapters[s.id].read(self._client) for s in services)
         )
         snapshot, error = snap_result
-        current = self.config.nodes.get(name)  # it may have been forgotten or moved during the await
-        if snapshot is not None and current is not None and current.agent_url == cfg.agent_url:
+        # It may have been forgotten or moved during the await: an old host's containers must not place services.
+        if snapshot is not None and self._still_at(name, cfg.agent_url):
             self._last_seen[name] = utc_now()
             self.registry.observe(name, snapshot.inventory)
         return compose_node(
@@ -339,11 +339,15 @@ class Broker:
             last_seen=self._last_seen.get(name),
         )
 
+    def _still_at(self, name: str, agent_url: str) -> bool:
+        cfg = self.config.nodes.get(name)
+        return cfg is not None and cfg.agent_url == agent_url
+
     def _apply(self, name: str, state: NodeState, seq: int | None = None) -> bool:
         """Take *state* as the node's current state; False when it was not taken. *seq* is the poll's number
         (_read_node): a poll that started before the one already applied is stale and dropped."""
-        if name not in self.config.nodes:
-            return False  # forgotten while this poll was in flight: do not bring it back
+        if not self._still_at(name, state.agent_url):
+            return False  # forgotten or moved while this poll was in flight: do not bring it back
         if seq is not None:
             if seq < self._applied_seq.get(name, 0):
                 log.debug("stale_poll_dropped", node=name, poll=seq, applied=self._applied_seq[name])
