@@ -5,8 +5,8 @@ Container actions need ``IRIS_AGENT_TOKEN`` and the agent's own ``IRIS_AGENT_CON
 ``IRIS_AGENT_MANAGE_LABEL`` opts this host in to also allowing containers labelled ``argus.iris.manage=true``.
 ``/snapshot``'s ``inventory`` (compose labels and published ports) is returned only to the broker→agent token
 (the read token of :mod:`argus_iris.agent_read`, or ``IRIS_AGENT_TOKEN`` itself). With no token set it is returned
-only to a caller on this machine (ADR-0027), and omitted for everyone else: Prometheus scrapes ``/metrics``, not the snapshot. Publish the port on a monitoring network or behind
-a loopback proxy. With ``IRIS_BROKER_URL`` set the agent announces its node.
+only to a caller on this machine that asks over loopback (ADR-0027), and omitted for everyone else: Prometheus scrapes
+``/metrics``, not the snapshot. Publish the port on a monitoring network or behind a loopback proxy. With ``IRIS_BROKER_URL`` set the agent announces its node.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 import structlog
@@ -327,14 +328,23 @@ class _SnapshotCollector:
         yield from (total, free, util, pvram, pidle, ram, anon, up)
 
 
-def _from_this_machine(request: Request) -> bool:
-    """Whether the caller connected from a loopback address itself. One a proxy forwarded did not."""
-    if request.client is None or "x-forwarded-for" in request.headers or "forwarded" in request.headers:
-        return False
+def _is_loopback(host: str | None) -> bool:
     try:
-        return ipaddress.ip_address(request.client.host).is_loopback
+        return ipaddress.ip_address(host or "").is_loopback
     except ValueError:
         return False
+
+
+def _from_this_machine(request: Request) -> bool:
+    """Whether a program on this machine asked for itself: connected from a loopback address, by a loopback name, with
+    nothing saying it was forwarded. The name turns away a browser here whose page's DNS name was rebound to loopback."""
+    if request.client is None or any(h in request.headers for h in ("forwarded", "x-forwarded-for", "x-real-ip")):
+        return False
+    try:
+        name = urlsplit("//" + request.headers.get("host", "")).hostname
+    except ValueError:
+        return False
+    return _is_loopback(request.client.host) and (name == "localhost" or _is_loopback(name))
 
 
 def create_app(settings: AgentSettings | None = None, *, agent: Agent | None = None, poll: bool = True) -> FastAPI:
