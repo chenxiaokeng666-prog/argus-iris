@@ -47,12 +47,16 @@ def cgroup_v2_path(cgroup_text: str) -> str | None:
 
     ``None`` for a path relative to a private cgroup namespace (``/../..``): the agent then runs without
     ``cgroup: host`` and the path cannot be found under the host's ``/sys/fs/cgroup``. So is any other path with a
-    ``..`` step: it names nothing under that root.
+    ``..`` step: it names nothing under that root. A blank path (``0::`` with nothing after the prefix, or only
+    whitespace) names nothing under that root either, so it is ``None`` rather than ``""``.
     """
     for line in cgroup_text.splitlines():
         if line.startswith("0::"):
             path = line[3:].strip()
-            return path if path and not _has_parent_step(path) else None
+            # Reject blank explicitly. ``path and ...`` would also drop ``""``, but only because it is falsy.
+            if path == "" or _has_parent_step(path):
+                return None
+            return path
     return None
 
 
