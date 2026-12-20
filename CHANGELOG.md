@@ -16,6 +16,9 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   (a tailnet name, for instance) (ADR-0023).
 - A tenant's new or changed service gets no request from iris until an operator approves it on the **Services** tab.
   Services registered before the upgrade stay approved (ADR-0025).
+- That approval also covers the lease targets the service claims (its name, adapter and `target`), shown beside
+  **Approve**: a re-registration cannot keep its approval and take another service's leases. A service approved on a
+  development build of 0.6.0 needs approving again (#238, ADR-0026).
 - The pairing command publishes the agent on the address you type, not on every interface, and has the agent
   announce that address (`IRIS_AGENT_URL`).
 - Request bodies are capped at 1 MiB, validation errors no longer echo input, and `/docs`, `/redoc` and

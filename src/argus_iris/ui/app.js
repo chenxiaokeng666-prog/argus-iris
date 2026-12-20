@@ -517,7 +517,7 @@ function renderRegistry() {
     if (pending.length) {
       // The ids on these rows: the broker refuses if a service has changed since (ADR-0025).
       const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
-        title: "let iris send requests to the services listed, at these addresses and paths" });
+        title: "let iris send requests to the services listed, at these addresses and paths, and give them the leases named" });
       ok.addEventListener("click", () => approveTenant(t.tenant, pending, ok, cell));
       const hint = onceHint(ok.title);
       hint.dataset.needs = "operator"; // hidden with its button (app.css)
@@ -592,7 +592,8 @@ function approvalDetail(p) {
     ...(t.adapter === "ollama" || t.adapter === "comfyui" ? [`and ${t.adapter}'s own routes`] : []),
     ...(t.admin_auth ? ["SENDS IT THE TENANT'S ADMIN TOKEN"] : [])];
   return el("span", { class: "sub alert" }, "not approved: iris sends it nothing. ",
-    el("code", { text: t.base_url }), ` ${what.join(" · ")}`);
+    el("code", { text: t.base_url }), ` ${what.join(" · ")}`,
+    el("span", { class: "sub" }, `takes leases for ${(t.lease_targets ?? []).join(", ")}`));
 }
 
 function lockedRow(cols) {

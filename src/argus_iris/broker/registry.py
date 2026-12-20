@@ -402,7 +402,7 @@ class Registry:
             reg = self.tenants[svc.tenant]
             resident = next(r for r in reg.manifest.residents if r.name == svc.resident)
             p = by_id[svc.id]
-            p.target = approval_target(svc, admin_auth=resident.admin_auth)
+            p.target = approval_target(svc, resident)
             p.approval = approval_id(svc.tenant, svc.resident, svc.node, p.target)
             old = self.grandfathered.get(svc.tenant)
             entry = next((e for e in self.inventory.get(svc.node, []) if e.name == svc.container), None)
@@ -897,9 +897,16 @@ class Registry:
 # ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 
-def approval_target(svc: RegisteredService, *, admin_auth: bool) -> dict[str, Any]:
-    """Where iris would send requests for this service, and which ones: what the operator is shown and approves."""
+def approval_target(svc: RegisteredService, resident: TenantResident) -> dict[str, Any]:
+    """Where iris would send requests for this service, which ones, and whose leases it would take: what the operator
+    is shown and approves."""
+    # The names it answers, from the manifest (ADR-0026). Its id is left out: that is one of these, or is built from
+    # the approved names, and changes when another registration takes or frees a name.
+    claims = {svc.adapter, resident.name}
+    if resident.target != IN_PROCESS:
+        claims.add(target_service(resident.target))
     return {
+        "lease_targets": sorted(claims),
         "adapter": svc.adapter,
         "base_url": svc.base_url,
         "container": svc.container,
@@ -907,13 +914,13 @@ def approval_target(svc: RegisteredService, *, admin_auth: bool) -> dict[str, An
         "unload_path": svc.unload_path,
         "evict_path": svc.evict_path,
         "warm_path": svc.warm_path,
-        "admin_auth": admin_auth,
+        "admin_auth": resident.admin_auth,
     }
 
 
 def approval_id(tenant: str, resident: str, node: str, target: dict[str, Any]) -> str:
-    """Any change to the target (another port, container or path) or to whose it is gives another id, so it needs
-    approving again."""
+    """Any change to the target (another port, container, path or lease target) or to whose it is gives another id,
+    so it needs approving again."""
     what = json.dumps([tenant, resident, node, target], sort_keys=True)
     return hashlib.sha256(what.encode()).hexdigest()[:16]
 

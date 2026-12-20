@@ -230,9 +230,9 @@ removed only once no operator service uses it.
 
 ### Approving a tenant's services
 
-A service a tenant registered gets no request from iris until an operator has seen where it is and which paths it uses
-(ADR-0025). Until then it shows as awaiting approval, and iris places no lease on it: the caller is granted one with no
-address and uses its own. On the **Services** tab, check the address, container and paths under the tenant and press
+A service a tenant registered gets no request from iris until an operator has seen where it is, which paths it uses
+and which lease targets it claims (ADR-0025, ADR-0026). Until then it shows as awaiting approval, and iris places no lease on it: the caller is granted one with no
+address and uses its own. On the **Services** tab, check the address, container, paths and lease targets under the tenant and press
 **Approve**. Without the dashboard:
 
 ```sh
@@ -241,7 +241,8 @@ curl -s -X POST -H "$OP" -H 'Content-Type: application/json' -d '{"approvals": [
   http://rtx3090:8120/operator/tenants/<tenant>/approve
 ```
 
-A changed address, port, container or path needs approving again.
+A changed address, port, container, path or lease target needs approving again. So does a service approved on a
+development build of 0.6.0 whose approvals did not cover lease targets.
 
 ### Service directory
 
