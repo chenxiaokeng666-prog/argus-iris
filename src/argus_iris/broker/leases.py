@@ -12,6 +12,15 @@ on the node) is marked stalled. While a queued lease waits on its node, its hear
 with ``lease_stall_reclaim`` it is ended ``refused`` once it has ignored that for ``lease_stall_s / 2``, so the
 keepalive's ``resume`` cannot re-grant it.
 
+**Preemption by priority** (ADR-0022) is cooperative and needs ``admission: enforce`` and ``preempt_by_priority``. A
+queued lease that neither fits nor has an eviction plan asks granted preemptible leases of a lower class on one node
+to yield (lowest class first, then the youngest grant), only as many as free enough, counting what could be evicted
+once they are gone ("yield + evict"); where that would not free enough, none is asked. A lease that has been told
+ends ``refused`` after ``yield_grace_s`` whatever it heartbeats, and a ``resume`` of it stays refused. The ask is
+withdrawn when the waiting request goes away. While this is on, waiting lifts no lease past ``batch``, so a lease that
+just yielded cannot age its way ahead of the interactive request it yielded to. Otherwise (the default) iris only logs
+whom it would ask (``lease_would_yield``).
+
 **Placement** follows the target. A service target (``ollama:<model>``, ``comfyui``) goes to the services that serve
 it: up before down, then the one serving fewest granted leases, then one where the model is already resident, then
 config order (``ollama-rtx4060`` before ``ollama-gtx1070``). An Ollama that lists its pulled models and lacks this one
@@ -88,6 +97,8 @@ ACTIVE: frozenset[str] = frozenset({"queued", "granted"})
 AGING_S = 300.0  # a queued lease gains one priority class per this long waited, so nothing starves
 EVICT_RETRY_S = 60.0  # a resident whose eviction was not confirmed is left alone this long
 YIELD_REASON = "stalled: no GPU activity under the lease while another waits for the node"
+PREEMPT_REASON = "a higher-priority lease is waiting for the node: release at the next safe point"
+_YIELDING_CLASSES = ("batch", "background")  # DESIGN.md: preemptible cooperatively
 RECENT_USE_S = 60.0  # a lease's resident idle less than this counts as GPU activity under the lease
 _FREED_STATES = frozenset({"unloaded", "cpu"})
 
@@ -147,7 +158,8 @@ class LeaseRecord(BaseModel):
     stage: str | None = None  # what the work says it is doing now
     active_at: datetime | None = None  # the last sign of GPU work under a granted lease (see LeaseBook._watch)
     stalled_at: datetime | None = None  # when it was marked stalled: heartbeating, but no GPU activity
-    yield_requested: bool = False  # a stalled lease blocks a queued one: its heartbeats ask it to give the GPU back
+    # Heartbeats ask it to give the GPU back: it is stalled and blocks a queued lease, or a higher class is waiting.
+    yield_requested: bool = False
     outcome: ReleaseOutcome | None = None
     detail: str | None = None
     created_at: datetime
@@ -371,12 +383,19 @@ class LeaseBook:
         self.policy = policy or Policy()
         self._last_used: dict[tuple[str, str], datetime] = {}  # (node, model or service) -> when its last lease ended
         self._services: dict[str, str | None] = {}  # lease id -> the service it was granted on
-        self._reclaimed: dict[str, datetime] = {}  # lease id -> when a stall reclaimed it (resume must not re-grant)
+        # Lease id -> when iris took it back (stalled, or did not yield in time) and why: resume must not re-grant it.
+        self._reclaimed: dict[str, tuple[datetime, str]] = {}
         # Forgotten lease -> its tenant and when it was forgotten. Resume by anyone else stays a conflict for OWNER_KEEP_S,
         # then the entry is pruned like _reclaimed's, so the map never grows with every lease ever handled. A restart
         # clears it: an id the book has never stored is how a client re-attaches after one (DESIGN.md).
         self._owner: dict[str, tuple[str, datetime]] = {}
         self._yield_since: dict[str, datetime] = {}  # lease id -> when it was first asked to yield (the reclaim clock)
+        # Preemption by priority (ADR-0022), apart from the stall ask above: a lease may be under both.
+        self._preempt: dict[str, str] = {}  # granted lease asked to yield -> the queued lease it was asked for
+        self._yield_by: dict[str, datetime] = {}  # ... -> when it ends, set by the first heartbeat reply that asked
+        self._yielded_at: dict[str, datetime] = {}  # node -> when a lease asked to yield there last ended
+        self._would: set[tuple[str, str]] = set()  # (holder, waiter) already logged as "would ask" (report-only)
+        self.preemptions: Counter[tuple[str, str]] = Counter()  # (node, "asked" | "would_ask") -> count
         self._polling: Counter[str] = Counter()  # lease id -> long polls held open on it now (it is being polled)
 
     # --- tenants -------------------------------------------------------------------------------------------------
@@ -468,7 +487,7 @@ class LeaseBook:
         rec = self.leases.get(req.resume)
         if rec is None:  # forgotten since: answer with a fresh refused record under the old id
             rec = self._record(req, req.resume, now, resumed=True)
-            self._end(rec, "refused", now, reason="reclaimed: stalled with no GPU activity")
+            self._end(rec, "refused", now, reason=self._reclaimed[req.resume][1])
         return rec
 
     def _resume(self, req: LeaseRequest, now: datetime) -> LeaseRecord:
@@ -549,20 +568,22 @@ class LeaseBook:
         """Queued leases that may start now, in the order they are served.
 
         By class, raised one class per ``AGING_S`` waited so nothing starves; within a class, the tenant holding the
-        fewest grants first, so one busy tenant cannot hog it; then arrival.
+        fewest grants first, so one busy tenant cannot hog it; then arrival. While preemption by priority is on, waiting
+        lifts a lease no higher than ``batch``: it never ties or passes a fresh ``interactive`` one.
         """
         holding = Counter(o.tenant for o in self.leases.values() if o.state == "granted")
         ready = [r for r in self.leases.values() if r.state == "queued" and (not r.not_before or r.not_before <= now)]
-        ready.sort(
-            key=lambda r: (
-                _rank(r.priority) - int((now - r.created_at).total_seconds() // AGING_S),
-                holding[r.tenant],
-                r.created_at,
-            )
-        )
+        ceiling = _rank("batch") if self._preempting() else None
+
+        def aged(r: LeaseRecord) -> int:
+            rank = _rank(r.priority) - int((now - r.created_at).total_seconds() // AGING_S)
+            return max(rank, ceiling) if ceiling is not None and r.priority in _YIELDING_CLASSES else rank
+
+        ready.sort(key=lambda r: (aged(r), holding[r.tenant], r.created_at))
         return ready
 
     def _serve_queue(self, now: datetime) -> None:
+        self._withdraw_asks()
         reserved: Counter[str] = Counter()  # node -> MB claimed by queued leases ahead
         for rec in self._queue(now):
             if rec.state != "queued":
@@ -575,6 +596,7 @@ class LeaseBook:
                     reserved[rec.node] += rec.vram_mb
                 continue
             self._admit(rec, now, reserved)
+        self._withdraw_asks()  # a waiter granted or moved to another node in this pass
 
     def _admit(self, rec: LeaseRecord, now: datetime, reserved: Counter[str]) -> None:
         cands, why = self._candidates(rec)
@@ -582,6 +604,7 @@ class LeaseBook:
             self._grant(rec, now, None, why=why)  # nothing iris manages: the caller uses its own URL
             return
         if self.config.admission == "observe":
+            self._observe_preemption(rec, cands, now)
             self._grant(rec, now, cands[0])
             return
 
@@ -603,15 +626,7 @@ class LeaseBook:
             )
             return
 
-        plans = []  # (cost, candidate order, candidate, victims, short)
-        for i, c in enumerate(cands):
-            state = nodes[c.node]
-            _, admissible = _fit(c.node, state, rec, granted, reserved[c.node], leaving)
-            short = _need(rec, state, granted, leaving) - (admissible or 0)
-            victims = self._plan(rec, c, state, short, granted, now)
-            if victims:
-                same = sum(1 for v in victims if self._class_of(v) == rec.priority)
-                plans.append(((same, sum(v.vram_mb for v in victims)), i, c, victims, short))
+        plans = self._eviction_plans(rec, cands, now, granted, reserved)
         if plans and self._evict is not None:  # no evictor: nothing would ever finish the plan, so wait instead
             _, _, c, victims, short = min(plans, key=lambda p: (p[0], p[1]))
             ids = [v.id for v in victims]
@@ -630,6 +645,9 @@ class LeaseBook:
                 self._say(rec, f"waiting on {c.node}: the eviction of {', '.join(ids)} could not start")
             return
 
+        if self._ask_to_yield(rec, cands, now, granted, reserved):
+            return
+
         def still_short(c: Candidate) -> int:
             """What the node would still lack once the leases granted on it are released: wait where that frees it."""
             state = nodes[c.node]
@@ -646,6 +664,211 @@ class LeaseBook:
             f"waiting for {_need(rec, nodes[first.node], granted, leaving) - (admissible or 0)} MB on {first.node}: "
             + ("nothing idle to evict" if self._evict is not None else "eviction is off"),
         )
+
+    def _eviction_plans(
+        self,
+        rec: LeaseRecord,
+        cands: list[Candidate],
+        now: datetime,
+        granted: list[LeaseRecord],
+        reserved: Counter[str],
+    ) -> list[tuple[tuple[int, int], int, Candidate, list[Resident], int]]:
+        """``(cost, candidate order, candidate, victims, short)`` for each candidate where evicting makes room."""
+        nodes, leaving = self._nodes(), self._leaving()
+        plans = []
+        for i, c in enumerate(cands):
+            state = nodes[c.node]
+            _, admissible = _fit(c.node, state, rec, granted, reserved[c.node], leaving)
+            short = _need(rec, state, granted, leaving) - (admissible or 0)
+            victims = self._plan(rec, c, state, short, granted, now)
+            if victims:
+                same = sum(1 for v in victims if self._class_of(v) == rec.priority)
+                plans.append(((same, sum(v.vram_mb for v in victims)), i, c, victims, short))
+        return plans
+
+    # --- preemption by priority (ADR-0022) -----------------------------------------------------------------------
+
+    def _preempting(self) -> bool:
+        """Whether iris acts: never in ``observe``, where nothing queues (and ``IRIS_REPORT_ONLY`` forces that)."""
+        return self.config.preempt_by_priority and self.config.admission == "enforce"
+
+    def _room_after(
+        self,
+        rec: LeaseRecord,
+        where: Candidate,
+        state: NodeState,
+        released: list[LeaseRecord],
+        granted: list[LeaseRecord],
+        reserved: int,
+        now: datetime,
+    ) -> list[Resident] | None:
+        """What would still have to be evicted for *rec* to fit on *where* once *released* are gone: ``[]`` for
+        nothing, ``None`` when even that would not do.
+
+        A service lease gives back its reservation; its model stays loaded until evicted. An in-process lease is
+        counted as giving back its whole footprint. NVML decides in the end (ADR-0005): this only picks whom to ask.
+        """
+        leaving = self._leaving()
+        gone = {o.lease_id for o in released}
+        rest = [o for o in granted if o.lease_id not in gone]
+        _, admissible = _fit(where.node, state, rec, rest, reserved, leaving)
+        own = sum(max(0, o.vram_mb - _need(o, state, granted, leaving)) for o in released if o.target == IN_PROCESS)
+        short = _need(rec, state, rest, leaving) - (admissible or 0) - own
+        if short <= 0:
+            return []
+        if self._evict is None:
+            return None
+        return self._plan(rec, where, state, short, rest, now, released=released)
+
+    def _preemption(
+        self,
+        rec: LeaseRecord,
+        cands: list[Candidate],
+        now: datetime,
+        granted: list[LeaseRecord],
+        reserved: Counter[str],
+    ) -> tuple[Candidate, list[LeaseRecord], list[Resident]] | None:
+        """Where to make room for *rec*: the node, the leases to ask (besides any asked already) and what would then
+        be evicted. None where asking nobody new, or nobody at all, is the answer."""
+        nodes = self._nodes()
+        best: tuple[tuple, Candidate, list[LeaseRecord], list[Resident]] | None = None
+        for i, c in enumerate(cands):
+            state = nodes.get(c.node)
+            if state is None or state.ledger is None:
+                continue
+            here = [o for o in granted if o.node == c.node]
+            asked = [o for o in here if o.lease_id in self._preempt]
+            sticky = any(self._preempt[o.lease_id] == rec.lease_id for o in asked)
+            eligible = sorted(
+                (
+                    o
+                    for o in here
+                    if o.lease_id not in self._preempt
+                    and o.preemptible
+                    and o.priority != "realtime"
+                    and _rank(o.priority) > _rank(rec.priority)
+                ),
+                key=lambda o: (-_rank(o.priority), -(o.granted_at or now).timestamp()),  # lowest class, youngest
+            )
+            picked: list[LeaseRecord] = []
+            victims = self._room_after(rec, c, state, asked, granted, reserved[c.node], now)
+            for o in eligible:
+                if victims is not None:
+                    break
+                picked.append(o)
+                victims = self._room_after(rec, c, state, asked + picked, granted, reserved[c.node], now)
+            if victims is None:
+                continue
+            for o in reversed(list(picked)):  # ask no more than it takes
+                fewer = [p for p in picked if p is not o]
+                left = self._room_after(rec, c, state, asked + fewer, granted, reserved[c.node], now)
+                if left is not None:
+                    picked, victims = fewer, left
+            # A lease that just yielded here: before asking another, give NVML time to show the memory (ADR-0005), and
+            # the model it left loaded time to be idle long enough for admission to evict it.
+            freed = self._yielded_at.get(c.node)
+            settle = self.config.admission_min_idle_s + self.config.evict_confirm_s
+            if picked and freed and (now - freed).total_seconds() < settle:
+                if not sticky:
+                    continue
+                picked = []  # keep what is asked already, so the waiter stays on this node
+            lowest = min((_rank(o.priority) for o in picked), default=len(PRIORITY_CLASSES))
+            cost = (not sticky, -lowest, len(picked), bool(victims), i)
+            if best is None or cost < best[0]:
+                best = (cost, c, picked, victims)
+        if best is None:
+            return None
+        (not_sticky, *_), where, picked, victims = best
+        return (where, picked, victims) if picked or not not_sticky else None
+
+    def _ask_to_yield(
+        self,
+        rec: LeaseRecord,
+        cands: list[Candidate],
+        now: datetime,
+        granted: list[LeaseRecord],
+        reserved: Counter[str],
+    ) -> bool:
+        """For *rec*, which neither fits nor has an eviction plan: ask lower-class leases to yield. True when *rec* now
+        waits for that; False leaves it to wait as before, with anything iris would have asked only logged."""
+        plan = self._preemption(rec, cands, now, granted, reserved)
+        if plan is None:
+            return False
+        where, picked, victims = plan
+        if not self._preempting():
+            self._would_ask(rec, where, picked, victims)
+            return False
+        for o in picked:
+            self._preempt[o.lease_id] = rec.lease_id
+            o.yield_requested = True
+            self.preemptions[(where.node, "asked")] += 1
+            log.info(
+                "lease_preempt_asked",
+                lease=o.lease_id,
+                tenant=o.tenant,
+                node=o.node,
+                waiting=rec.lease_id,
+                waiting_tenant=rec.tenant,
+                evict=[v.id for v in victims],
+            )
+            self._changed(o)
+        asked = [o for o in granted if self._preempt.get(o.lease_id) == rec.lease_id]
+        if not asked:
+            return False
+        how = "yield + evict" if victims else "yield"
+        then = f", then evict {', '.join(v.id.split('/', 1)[1] for v in victims)}" if victims else ""
+        rec.node = where.node
+        reserved[where.node] += rec.vram_mb
+        who = ", ".join(f"{o.tenant}/{o.kind} ({o.priority})" for o in asked)
+        self._say(rec, f"waiting on {where.node}: {how}: asked {who} to yield{then}")
+        return True
+
+    def _would_ask(
+        self, rec: LeaseRecord, where: Candidate, picked: list[LeaseRecord], victims: list[Resident]
+    ) -> None:
+        for o in picked:
+            if (o.lease_id, rec.lease_id) in self._would:
+                continue
+            self._would.add((o.lease_id, rec.lease_id))
+            self.preemptions[(where.node, "would_ask")] += 1
+            log.info(
+                "lease_would_yield",
+                message=f"would ask lease {o.lease_id} to yield for {rec.lease_id}",
+                lease=o.lease_id,
+                tenant=o.tenant,
+                node=where.node,
+                waiting=rec.lease_id,
+                waiting_tenant=rec.tenant,
+                evict=[v.id for v in victims],
+            )
+
+    def _observe_preemption(self, rec: LeaseRecord, cands: list[Candidate], now: datetime) -> None:
+        """``observe`` queues nothing, so the request that would have waited is one granted without fitting anywhere,
+        with nothing to evict: log whom iris would have asked for it."""
+        nodes, granted, leaving, none = self._nodes(), self._granted(), self._leaving(), Counter()
+        if any(_fit(c.node, nodes.get(c.node), rec, granted, leaving=leaving)[0] is not False for c in cands):
+            return
+        if self._eviction_plans(rec, cands, now, granted, none):
+            return
+        if plan := self._preemption(rec, cands, now, granted, none):
+            self._would_ask(rec, *plan)
+
+    def _withdraw_asks(self) -> None:
+        """Take back each ask whose waiting request is gone: released, dropped, granted, or moved to another node."""
+        for holder_id, waiter_id in list(self._preempt.items()):
+            holder, waiter = self.leases.get(holder_id), self.leases.get(waiter_id)
+            if holder is None or holder.state != "granted":
+                self._preempt.pop(holder_id)
+                self._yield_by.pop(holder_id, None)
+                continue
+            if waiter is not None and waiter.state == "queued" and waiter.node == holder.node:
+                continue
+            self._preempt.pop(holder_id)
+            if self._yield_by.pop(holder_id, None) and holder.last_heartbeat:
+                holder.expires_at = holder.last_heartbeat + timedelta(seconds=holder.ttl_s)
+            holder.yield_requested = holder_id in self._yield_since  # a stall may still be asking
+            log.info("lease_preempt_withdrawn", lease=holder_id, tenant=holder.tenant, node=holder.node)
+            self._changed(holder)
 
     def _say(self, rec: LeaseRecord, reason: str) -> None:
         if rec.reason != reason:
@@ -671,6 +894,7 @@ class LeaseBook:
         short: int,
         granted: list[LeaseRecord],
         now: datetime,
+        released: list[LeaseRecord] | None = None,
     ) -> list[Resident] | None:
         """The fewest residents on *where* whose eviction frees *short* MB, or None if no set can.
 
@@ -679,6 +903,9 @@ class LeaseBook:
         asked for, or of a higher class than the request. A same-class resident must also have
         been idle, and loaded, for ``admission_same_class_idle_s``. Lower classes are taken first, then the longest
         idle; then any victim the rest already cover is dropped.
+
+        *released* asks ahead: what could be evicted once those leases are gone (and are out of *granted*). Nobody is
+        evicted on this answer, so a resident only they were using counts as idle, however busy it is now.
         """
         busy = self._leaving()
         here = [o for o in granted if o.node == where.node]
@@ -692,7 +919,9 @@ class LeaseBook:
         wanted = _model_key(target_model(rec.target))
         mine = _rank(rec.priority)
         eligible: list[Resident] = []
+        freed_keys = {self._use_key(o) for o in released or () if o.node == where.node}
         for r in state.residents:
+            freed_up = self._resident_key(r) in freed_keys
             key = _model_key(r.model)
             failed = self._evict_failed.get(r.id)
             theirs = _rank(self._class_of(r))
@@ -700,9 +929,7 @@ class LeaseBook:
                 r.source == ResidentSource.PROCESS  # no adapter to evict it
                 or (r.tenant is not None and r.tenant == rec.tenant)  # the tenant's own: evicting it is self-defeating
                 or (r.source == ResidentSource.EXTERNAL and not self._stoppable(r))
-                or r.busy
-                or r.idle_s is None
-                or r.idle_s < self.config.admission_min_idle_s
+                or (not freed_up and (r.busy or r.idle_s is None or r.idle_s < self.config.admission_min_idle_s))
                 or r.id in busy
                 or (failed and (now - failed).total_seconds() < EVICT_RETRY_S)
                 or r.detail.get("model_state") in _FREED_STATES  # holds only a context: evicting frees nothing
@@ -713,7 +940,9 @@ class LeaseBook:
                 or theirs < mine  # a higher class than the request
             ):
                 continue
-            if theirs == mine:  # same class: only once it has settled, so two tenants cannot ping-pong the card
+            if (
+                theirs == mine and not freed_up
+            ):  # same class: only once it has settled, so two tenants cannot ping-pong the card
                 loaded = self._last_grant.get((r.node, key or r.service))
                 settle = self.config.admission_same_class_idle_s
                 if r.idle_s < settle or (loaded and (now - loaded).total_seconds() < settle):
@@ -788,6 +1017,8 @@ class LeaseBook:
         if (stage := getattr(hb, "stage", None)) is not None:
             rec.stage = stage
         if rec.state == "granted":
+            if lease_id in self._preempt:  # this reply tells it: from here the lease is not extended past the grace
+                self._yield_by.setdefault(lease_id, now + timedelta(seconds=self.config.yield_grace_s))
             self._beat(rec, now)
         if (rec.peak_vram_mb, rec.progress, rec.stage) != shown:
             if rec.state == "granted":
@@ -798,7 +1029,7 @@ class LeaseBook:
             state=rec.state,
             ttl_s=rec.ttl_s,
             yield_requested=rec.yield_requested,
-            reason=YIELD_REASON
+            reason=(PREEMPT_REASON if lease_id in self._preempt else YIELD_REASON)
             if rec.yield_requested and rec.state == "granted"
             else (rec.reason if rec.state != "granted" else None),
         )
@@ -807,6 +1038,8 @@ class LeaseBook:
         rec.heartbeats += 1
         rec.last_heartbeat = now
         rec.expires_at = now + timedelta(seconds=rec.ttl_s)
+        if by := self._yield_by.get(rec.lease_id):
+            rec.expires_at = min(rec.expires_at, by)
 
     def release(self, lease_id: str, rel: LeaseRelease) -> LeaseRecord | None:
         rec = self.leases.get(lease_id)
@@ -836,6 +1069,10 @@ class LeaseBook:
                     and (now - rec.last_poll).total_seconds() > max(UNPOLLED_MIN_S, 2 * rec.wait_s)
                 ):
                     self._end(rec, "expired", now, reason="nobody polled the queued request")
+            elif rec.state == "granted" and (by := self._yield_by.get(rec.lease_id)) and by <= now:
+                why = f"preempted: did not yield within {self.config.yield_grace_s:g} s to a higher-priority lease"
+                self._reclaimed[rec.lease_id] = (now, why)
+                self._end(rec, "refused", now, reason=why, how="preempted")
             elif rec.state == "granted" and rec.expires_at and rec.expires_at <= now:
                 why = "no heartbeat since the grant" if rec.heartbeats == 0 else "no heartbeat within the TTL"
                 self._end(rec, "expired", now, reason=why)
@@ -845,7 +1082,7 @@ class LeaseBook:
                     self._on_change(rec)  # the dashboard only, like a heartbeat's figures
             elif not rec.active and rec.ended_at and (now - rec.ended_at).total_seconds() > RETAIN_S:
                 self._forget(rec, now)
-        for lid, when in list(self._reclaimed.items()):
+        for lid, (when, _) in list(self._reclaimed.items()):
             if (now - when).total_seconds() > OWNER_KEEP_S:
                 del self._reclaimed[lid]
         for lid, (_, when) in list(self._owner.items()):
@@ -887,7 +1124,7 @@ class LeaseBook:
     def _active(self, rec: LeaseRecord, now: datetime) -> None:
         rec.active_at = now
         if rec.stalled_at is not None:
-            rec.stalled_at, rec.yield_requested = None, False
+            rec.stalled_at, rec.yield_requested = None, rec.lease_id in self._preempt
             self._yield_since.pop(rec.lease_id, None)
             log.info("lease_unstalled", lease=rec.lease_id, tenant=rec.tenant, kind=rec.kind, node=rec.node)
             self._changed(rec)
@@ -913,8 +1150,8 @@ class LeaseBook:
             )
             self._changed(rec)
         blocking = self._blocking(rec)
-        if blocking != rec.yield_requested:
-            rec.yield_requested = blocking
+        if blocking != (rec.lease_id in self._yield_since):
+            rec.yield_requested = blocking or rec.lease_id in self._preempt
             if blocking:
                 self._yield_since[rec.lease_id] = now
                 log.info("lease_yield_requested", lease=rec.lease_id, tenant=rec.tenant, node=rec.node)
@@ -925,10 +1162,9 @@ class LeaseBook:
         # still gets lease_stall_s / 2 of heartbeat replies asking it to yield before it is taken back.
         asked = self._yield_since.get(rec.lease_id)
         if blocking and self.config.lease_stall_reclaim and asked and (now - asked).total_seconds() >= limit / 2:
-            self._reclaimed[rec.lease_id] = now
-            self._end(
-                rec, "refused", now, reason=f"reclaimed: no GPU activity for {int(quiet // 60)} min", how="reclaimed"
-            )
+            why = f"reclaimed: no GPU activity for {int(quiet // 60)} min"
+            self._reclaimed[rec.lease_id] = (now, why)
+            self._end(rec, "refused", now, reason=why, how="reclaimed")
 
     def _end(
         self, rec: LeaseRecord, state: LeaseState, now: datetime, *, reason: str | None = None, how: str | None = None
@@ -937,6 +1173,9 @@ class LeaseBook:
             self._last_used[(rec.node, self._use_key(rec))] = now
         rec.state, rec.ended_at, rec.expires_at = state, now, None
         self._yield_since.pop(rec.lease_id, None)
+        self._yield_by.pop(rec.lease_id, None)
+        if self._preempt.pop(rec.lease_id, None) and rec.node:
+            self._yielded_at[rec.node] = now
         if reason:
             rec.reason = reason
         how = how or (rec.outcome if state == "released" and rec.outcome else state)
@@ -963,6 +1202,7 @@ class LeaseBook:
         self._evicting.pop(rec.lease_id, None)
         self._constraints.pop(rec.lease_id, None)
         self._owner[rec.lease_id] = (rec.tenant, now)
+        self._would = {pair for pair in self._would if rec.lease_id not in pair}
         # Only its own entry: a resumed record carries its request_id without owning it, and a newer lease made under
         # that id must stay the answer to a retry.
         if rec.request_id and self._by_request.get((rec.tenant, rec.request_id)) == rec.lease_id:

@@ -41,11 +41,13 @@ It runs **standalone**: one machine, one GPU, no other software needed. It is al
 ## What it does
 
 - **Reserves VRAM.** With `admission: enforce`, a lease that does not fit is queued, sent to another node that has
-  room, or given room by evicting the least recently used idle models. Priority classes age, so nothing starves.
+  room, or given room by evicting the least recently used idle models. Priority classes age, so nothing starves (with preemption on, only up to `batch`).
 - **Checks the GPU, not the service.** An eviction counts only when NVML shows the memory came back. What a service
   keeps anyway (a CUDA context, an allocator cache) is measured and reported.
 - **Survives clients that don't clean up.** Leases expire without heartbeats. A job that heartbeats but does no GPU
   work is flagged as stalled and asked to yield.
+- **Takes the GPU back politely.** With `preempt_by_priority: true` (and `admission: enforce`), a higher class that
+  cannot fit asks preemptible background and batch leases to yield at their next safe point. Off by default.
 - **Fails open.** If the broker is down, the client falls back to its local lease and work continues.
 - **Is adopted gradually.** Admission starts in `observe`, and each residency rule only reports until it says
   `enforce: true`.
@@ -58,7 +60,10 @@ Five minutes, nothing to clone or build. You need an NVIDIA GPU and Docker with 
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 (check: `docker run --rm --gpus all ubuntu nvidia-smi`).
 
-Linux or macOS:
+On a Mac, a Raspberry Pi or another machine without an NVIDIA GPU, run the broker alone:
+[docs/install.md](docs/install.md#macos-and-raspberry-pi-broker-only). That page also lists what each platform needs.
+
+Linux:
 
 ```bash
 mkdir iris && cd iris
@@ -102,10 +107,15 @@ Everything listens on 127.0.0.1 only. `docker compose logs -f` shows what the br
 
 ```bash
 IRIS_AGENT_NODE=gpu0 uvx --from 'argus-iris[agent,cli]' argus-iris agent                    # samples the GPU, :9110
-uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml      # broker + dashboard, :8120
+IRIS_STATE_DIR="$PWD/state" IRIS_GENERATE_CALLER_TOKEN=1 \
+  uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy policy.yaml    # broker + dashboard, :8120
 ```
 
-`pip install 'argus-iris[server,agent,cli]'` works too.
+`IRIS_GENERATE_CALLER_TOKEN=1` makes the broker create its tokens; without them every route that changes something
+answers 403. Print one with `IRIS_STATE_DIR="$PWD/state" uvx --from 'argus-iris[server,cli]' argus-iris token -c iris.yaml`
+(add `--operator` for the Manage tab's).
+
+`pip install 'argus-iris[server,agent,cli]'` works too. Plain `pip install argus-iris` lacks the command line.
 
 ## Platforms
 
@@ -119,6 +129,8 @@ uvx --from 'argus-iris[server,cli]' argus-iris serve -c iris.yaml --policy polic
 | AMD, Intel or Apple GPUs | | not supported: the agent reads NVML (NVIDIA's management library) |
 
 The image is `linux/amd64` and, from 0.4.0, `linux/arm64`. On Docker Desktop, turn on host networking (Settings → Resources → Network) for the standalone compose file.
+
+[docs/install.md](docs/install.md) has each platform's prerequisites and how to check the install worked.
 
 ## More GPUs and more hosts
 

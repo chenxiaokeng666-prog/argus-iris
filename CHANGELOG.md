@@ -11,6 +11,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 - `GET /leases`, `GET /queue` and the `lease` events of `GET /events` carry `position`, a queued lease's place in the
   queue (read surface 1.1), and a queued lease is sent again when its place changes. The dashboard lists queued leases
   in the order the broker will serve them, after the granted ones, and shows each one's place (#147).
+- Preemption by priority (#195): with `admission: enforce` and `preempt_by_priority: true`, a queued lease that cannot
+  otherwise fit asks preemptible leases of a lower class to yield, and a lease that does not ends `yield_grace_s`
+  (120 s) after it was told. Off by default, where iris only logs whom it would ask (`lease_would_yield`,
+  `iris_lease_preemptions_total`). See ADR-0022.
 - Docs: [home-assistant.md](docs/home-assistant.md) says what to open when Home Assistant is on its own VLAN (one
   broker per fleet, the connections each layout needs, TLS across the boundary, zeroconf not crossing subnets), and
   [operating.md](docs/operating.md) has an upgrade order from 0.2.x and a `registrations_unreadable` entry.
