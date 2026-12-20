@@ -655,8 +655,10 @@ async def test_an_eviction_plan_cut_short_counts_only_what_it_confirmed(monkeypa
 
     broker = Broker(config(), client=httpx.AsyncClient())
     lease = type("Queued", (), {"state": "queued"})()
+    attempted: list[str] = []
 
     async def evict_resident(broker, rid, **kw):
+        attempted.append(rid)
         lease.state = "released"  # the caller gave up while the first eviction ran
         return actions.EvictResult(
             resident=rid, node="rtx4060", service="xtts", action="unload", route="/x", before_mb=2000, confirmed=True
@@ -668,6 +670,7 @@ async def test_an_eviction_plan_cut_short_counts_only_what_it_confirmed(monkeypa
     broker.leases.leases["L1"] = lease
     broker.leases._evicting["L1"] = set(plan)
     await broker._evict_for("L1", plan)
+    assert attempted == ["rtx4060/xtts"]  # the second resident was never reached, so never attempted
     assert dict(broker.leases.evictions) == {("rtx4060", "confirmed"): 1}
     assert broker.leases._evicting == {}
     await broker.client.aclose()
