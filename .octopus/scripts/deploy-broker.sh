@@ -27,7 +27,7 @@ case "$env_name" in
   staging)
     project=argus-iris-staging file=broker.staging.compose.yaml service=argus-iris-staging
     IRIS_STAGING_PORT=$(var IRIS_PORT 8121); export IRIS_STAGING_PORT
-    # Agents with a token want one on /snapshot (ADR-0025). Staging gets the read token derived from it, which reads and
+    # Agents with a token want one on /snapshot (ADR-0024). Staging gets the read token derived from it, which reads and
     # can do nothing else, never the agent token itself (argus_iris/agent_read.py).
     if [ -n "${IRIS_AGENT_TOKEN:-}" ]; then
       IRIS_AGENT_READ_TOKEN=$(python3 -c 'import hashlib, hmac, os; print(hmac.new(os.environ["IRIS_AGENT_TOKEN"].encode(), b"argus-iris:agent-read:v1", hashlib.sha256).hexdigest())')

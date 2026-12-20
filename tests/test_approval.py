@@ -1,5 +1,5 @@
-"""A tenant's services get no request until an operator approves where they are and which paths they use (ADR-0026),
-and the routes that describe the install need a token (ADR-0025)."""
+"""A tenant's services get no request until an operator approves where they are and which paths they use (ADR-0025),
+and the routes that describe the install need a token (ADR-0024)."""
 
 from __future__ import annotations
 

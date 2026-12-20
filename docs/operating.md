@@ -228,6 +228,20 @@ A service takes the config file's fields except `id` (the path) and `token_env`:
 is kept (mode 600) and never shown back. Leave it out to keep the current one, or send `""` to clear it. A node is
 removed only once no operator service uses it.
 
+### Approving a tenant's services
+
+A service a tenant registered gets no request from iris until an operator has seen where it is and which paths it uses
+(ADR-0025). Until then it shows as awaiting approval, and leases for it wait. On the **Services** tab, check the address
+and paths under the tenant and press **Approve**. Without the dashboard:
+
+```sh
+curl -s -H "$OP" http://rtx3090:8120/registry        # each placement has "approval" and "approved"
+curl -s -X POST -H "$OP" -H 'Content-Type: application/json' -d '{"approvals": ["<id>"]}' \
+  http://rtx3090:8120/operator/tenants/<tenant>/approve
+```
+
+A changed address, port, container or path needs approving again.
+
 ### Service directory
 
 Any container whose compose file labels it `argus.peer: <name>` (the name callers ask for: `nudenet`, `singguard`,

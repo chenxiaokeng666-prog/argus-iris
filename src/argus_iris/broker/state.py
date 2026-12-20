@@ -308,7 +308,7 @@ class Broker:
         await self._client.aclose()
 
     def _read_headers(self, name: str) -> dict[str, str]:
-        """The read token for node *name*'s agent (ADR-0025), sent only where the agent token may go (ADR-0015)."""
+        """The read token for node *name*'s agent (ADR-0024), sent only where the agent token may go (ADR-0015)."""
         if not self.registry.agent_token_allowed(name):
             return {}
         token = os.environ.get(agent_read.READ_TOKEN_ENV, "").strip()

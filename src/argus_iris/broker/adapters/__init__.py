@@ -18,7 +18,7 @@ __all__ = ["Adapter", "ModelReading", "ServiceReading", "build_adapter"]
 
 
 class PendingAdapter:
-    """A tenant's service no operator has approved (ADR-0026): iris sends it nothing."""
+    """A tenant's service no operator has approved (ADR-0025): iris sends it nothing."""
 
     def __init__(self, service: RegisteredService) -> None:
         self.service = service

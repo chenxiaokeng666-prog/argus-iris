@@ -488,7 +488,7 @@ function renderRegistry() {
     cell.append(btn);
     const pending = t.placements.filter((p) => p.approved === false);
     if (pending.length) {
-      // The ids on these rows: the broker refuses if a service has changed since (ADR-0026).
+      // The ids on these rows: the broker refuses if a service has changed since (ADR-0025).
       const ok = el("button", { type: "button", class: "btn small", "data-needs": "operator", text: "Approve",
         title: "let iris send requests to the services listed, at these addresses and paths" });
       ok.addEventListener("click", () => approveTenant(t.tenant, pending, ok, cell));

@@ -73,7 +73,7 @@ class NodeApproval(BaseModel):
 
 
 class TenantApproval(BaseModel):
-    """An operator's approval of a tenant's services: the ids ``GET /registry`` showed them (ADR-0026)."""
+    """An operator's approval of a tenant's services: the ids ``GET /registry`` showed them (ADR-0025)."""
 
     approvals: list[str] = Field(min_length=1, max_length=200)
 
@@ -452,7 +452,7 @@ def create_app(
 
     def check_reader(authorization: str | None) -> None:
         """The config, policy, registry and tenant manifests say how this install is put together: the caller or the
-        operator token (ADR-0025), and closed while neither is set."""
+        operator token (ADR-0024), and closed while neither is set."""
         held = [
             t
             for name in (config.caller_token_env, config.operator_token_env)
@@ -689,7 +689,7 @@ def create_app(
     async def approve_tenant(
         tenant: str, body: TenantApproval, authorization: str | None = Header(default=None)
     ) -> dict:
-        """Let iris send requests to a tenant's services, at the addresses and paths the operator saw (ADR-0026). 409
+        """Let iris send requests to a tenant's services, at the addresses and paths the operator saw (ADR-0025). 409
         when one of them has changed since."""
         check_operator(authorization)
         try:

@@ -1,7 +1,7 @@
 """Request guards the broker and the agent share: which ``Host`` they answer, how large a body they read, and what a
 refused body says.
 
-**Host** (ADR-0024). Reads need no token, so a web page that rebinds its own DNS name to iris's address could read
+**Host** (ADR-0023). Reads need no token, so a web page that rebinds its own DNS name to iris's address could read
 them: the browser then sends the page's name as ``Host``. Only names nobody outside the network can point anywhere are
 answered without being listed: IP addresses, ``localhost``, single-label names (``rtx3090``, a compose service) and the
 private-use suffixes below. ``IRIS_ALLOWED_HOSTS`` adds more (comma-separated; ``*.example.ts.net`` for a suffix,

@@ -7,7 +7,7 @@
 #   through the adapters (Ollama keep_alive, argus-http evict/warm), not the agent token.
 # - No token that can change anything: no IRIS_AGENT_TOKEN (no container start/stop), no ARGUS_GPU_BROKER_TOKEN (lease,
 #   tenant, warm and evict routes closed, ADR-0013), no service tokens. It gets IRIS_AGENT_READ_TOKEN only, which reads
-#   agents' /snapshot (ADR-0025).
+#   agents' /snapshot (ADR-0024).
 # - No argus.peer label: production's directory would otherwise list it as a second `iris`.
 # - Its own container name, port and state volume, so it never replaces or shares production's.
 # - Loopback only. Reads are open (no service tokens), so the port is 127.0.0.1 and does not follow HOST_IP.

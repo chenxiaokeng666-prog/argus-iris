@@ -50,7 +50,7 @@ shapes, but nothing checked them.
 | `GET /events` | Server-Sent Events | See below. |
 | `GET /auth/caller` | nothing (204) | Checks a caller token. See below. |
 
-Not promised: `/config`, `/policy`, `/registry`, `/operator` and the dashboard's own files. `/tenants`, `/directory`
+Not promised: `/config`, `/policy`, `/registry` (all three need a token, ADR-0024), `/operator` and the dashboard's own files. `/tenants`, `/directory`
 and the lease write routes follow argus-cortex's `tenant_version`, `directory_version` and `lease_version`.
 `/metrics` is listed in [operating.md](operating.md).
 

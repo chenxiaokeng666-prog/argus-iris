@@ -161,7 +161,7 @@ class Placement:
 
 @dataclass
 class Grandfathered:
-    """A registration saved before tenants needed approval (ADR-0026): the residents it had then are approved as they
+    """A registration saved before tenants needed approval (ADR-0025): the residents it had then are approved as they
     are placed, until *until*, so an upgrade keeps it working."""
 
     until: datetime
@@ -360,7 +360,7 @@ class Registry:
         return a is not None and self.clock() - a.seen_at > timedelta(seconds=self.config.registration_ttl_s)
 
     def approve_tenant(self, tenant: str, approvals: list[str]) -> bool:
-        """An operator lets iris send requests to these of *tenant*'s services (ADR-0026). *approvals* are the ids they
+        """An operator lets iris send requests to these of *tenant*'s services (ADR-0025). *approvals* are the ids they
         saw: :class:`OperatorConflict` when one is no longer what the tenant has. KeyError for an unknown tenant.
         True when something was newly approved."""
         if tenant not in self.tenants:

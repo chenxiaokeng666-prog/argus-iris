@@ -1,4 +1,4 @@
-"""The guards the broker and the agent share (ADR-0024): the Host header, the body cap, and no echoed input."""
+"""The guards the broker and the agent share (ADR-0023): the Host header, the body cap, and no echoed input."""
 
 from __future__ import annotations
 
