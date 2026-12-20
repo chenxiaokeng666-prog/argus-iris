@@ -10,7 +10,8 @@ const KINDS = {
   caller: {
     key: "iris-broker-token",
     title: "Broker token",
-    help: "Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a bearer token.",
+    help: "Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a bearer token " +
+      "(on a standalone install, <code>argus-iris token</code> prints it).",
   },
   operator: {
     key: "iris-operator-token",

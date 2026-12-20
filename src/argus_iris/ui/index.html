@@ -36,6 +36,12 @@
     </div>
   </header>
 
+  <!-- What the header chips say on hover, for a touch screen (app.js fills them). -->
+  <div class="touch-only chip-notes">
+    <p id="mode-note"></p>
+    <p id="report-note" hidden></p>
+  </div>
+
   <p class="notice" id="readonly" hidden>
     <strong>Read-only.</strong> This broker has no <code>ARGUS_GPU_BROKER_TOKEN</code>, so leases, registrations and the
     warm, evict and forget buttons are off. Everything else here is live. Set it in the broker's token file, or start
@@ -64,12 +70,13 @@
       <div class="stack">
         <p class="lede">Every service iris reads. <strong>config</strong> entries come from <code>iris.yaml</code>;
           <strong>registered</strong> ones came from a tenant's <code>gpu-tenant.yaml</code> and were placed where a node
-          agent reports their container. Config wins where both name the same container.</p>
+          agent reports their container; ones <strong>added here</strong> came from the Manage tab. Config wins where
+          config and a tenant name the same container.</p>
         <div class="table-wrap" tabindex="0" role="region" aria-labelledby="cap-services">
           <table class="services-all">
             <caption id="cap-services">Services</caption>
             <thead><tr><th scope="col">Service</th><th scope="col">Node</th><th scope="col">Origin</th>
-              <th scope="col">Reached at</th><th scope="col">Status</th><th scope="col">Control</th>
+              <th scope="col">Reached at</th><th scope="col">Status</th><th scope="col">Adapter · control</th>
               <th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody><tr><td colspan="7" class="none">loading…</td></tr></tbody>
           </table>
@@ -280,7 +287,8 @@ residents:
     <form method="dialog" id="token-form">
       <h2 id="token-title">Broker token</h2>
       <p class="meta" id="token-help">Manual actions (warm, evict, forget) send <code>ARGUS_GPU_BROKER_TOKEN</code> as a
-        bearer token. It is kept in this tab's session storage only.</p>
+        bearer token (on a standalone install, <code>argus-iris token</code> prints it). It is kept in this tab's session
+        storage only.</p>
       <label for="token-input">Token</label>
       <input id="token-input" type="password" autocomplete="off" spellcheck="false" autofocus>
       <div class="actions">

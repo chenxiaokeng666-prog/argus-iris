@@ -39,6 +39,13 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 - Dashboard on a touch screen: a resident's policy note, what **Warm** and **Evict** do, why a busy resident's
   button is off, and what the services **Queue** figures mean are printed where only a hover tooltip had them (#148).
+- Dashboard on a touch screen: the header chips, a granted lease's reason and admissible-at-grant, a resident's tenant
+  note, the crowded-out explanation and the **Approve**, **Forget** and container-count tooltips are printed too (#217).
+- Dashboard: a loaded resident reads busy or idle instead of `gpu`; services and hosts added on the Manage tab are
+  labelled "added here" instead of "config"; an unreachable host no longer claims nothing is loaded.
+- Dashboard on a phone: the Manage lists name their columns, the header scrolls away instead of covering the page,
+  and **Copy** no longer sits on top of a long line. Empty tables, the pairing form and the token dialog say or
+  style what was missing.
 
 ## [0.5.0] - 2026-12-16
 

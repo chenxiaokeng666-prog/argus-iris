@@ -348,6 +348,15 @@ async function remove(path, what, body) {
 const noRows = (cols, text) => [el("tr", {}, el("td", { colSpan: cols, class: "none", text }))];
 const actions = (...btns) => el("td", { class: "manage-actions" }, ...btns);
 const small = (text, onclick, extra = "") => el("button", { type: "button", class: `btn ghost small ${extra}`, text, onclick });
+// A narrow table stacks into cards, and app.css prints each cell's column name from data-label.
+function labelCells(table) {
+  const heads = [...table.tHead.rows[0].cells].map((th) => th.textContent.trim());
+  for (const row of table.tBodies[0].rows) {
+    [...row.cells].forEach((td, i) => {
+      if (td.localName === "td" && td.colSpan === 1 && heads[i] !== "Actions") td.dataset.label = heads[i];
+    });
+  }
+}
 function render() {
   const d = view.data;
   const svcRows = d.services.map((s) => el("tr", {},
@@ -368,6 +377,7 @@ function render() {
       small("Remove", () => remove(`operator/nodes/${encodeURIComponent(n.name)}`, n.name,
         `iris stops polling ${n.name}'s agent. Remove its services first.`), "danger-text"))));
   $("#manage-nodes").replaceChildren(...(nodeRows.length ? nodeRows : noRows(4, "None added here yet.")));
+  for (const id of ["#manage-services", "#manage-nodes"]) labelCells($(id).closest("table"));
   const file = d.config_file;
   $("#manage-file").textContent = file.nodes.length || file.services.length
     ? `In iris.yaml, so not editable here: ${[...file.nodes.map((n) => `host ${n}`), ...file.services.map((s) => `service ${s}`)].join(", ")}.`

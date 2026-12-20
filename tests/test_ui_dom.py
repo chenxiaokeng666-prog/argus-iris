@@ -58,7 +58,13 @@ def dashboard(tmp_path: Path, script: str, **routes: object) -> object:
     spec = {
         "page": next(n for n in tree.open[0][2] if isinstance(n, list)),
         "app": (tmp_path / "app.js").as_uri(),
-        "routes": {"health": HEALTH, "config": CONFIG, "services": [], "registry": {"tenants": [], "nodes": []}}
+        "routes": {
+            "health": HEALTH,
+            "config": CONFIG,
+            "nodes": [],
+            "services": [],
+            "registry": {"tenants": [], "nodes": []},
+        }
         | routes,
         "session": {"iris-broker-token": "c", "iris-operator-token": "o"},
         "script": script,
@@ -128,10 +134,11 @@ def test_the_registry_renders_services_tenants_and_nodes(tmp_path: Path) -> None
     assert ollama[4] == "not polled yet" and "agent can start it" in ollama[5] and ollama[6].startswith("Warm")
     assert xtts[2] == "registeredargus-echolapsed: kept while its container exists" and xtts[6] == ""
     (tenant,) = out["tenants"]
-    assert tenant[1] == "xtts → gpu0/xttspiper → no container" and tenant[4] == "Forget"
+    assert tenant[1] == "xtts → gpu0/xttspiper → no container" and tenant[4].startswith("Forget")
     config, announced = out["nodes"]
     assert config[1] == "config" and config[4] == ""
-    assert "not approved" in announced[2] and announced[4] == "ApproveForget"
+    assert "not approved" in announced[2]
+    assert announced[4] == "Approvelet its services have their tenants' admin tokensForget"
     assert out["sent"] == [["DELETE", "tenants/argus-echo?purge=true"]]
 
 
@@ -188,3 +195,67 @@ def test_what_a_tooltip_says_is_also_a_line_for_touch_screens(tmp_path: Path) ->
     ]
     css = (resources.files("argus_iris") / "ui" / "app.css").read_text(encoding="utf-8")
     assert "@media (hover: none), (pointer: coarse) {\n  .svc-err.touch-hint { display: block;" in css
+
+
+def test_the_other_tooltips_are_also_lines_for_touch_screens(tmp_path: Path) -> None:
+    """#217: the header chips, a granted lease, a resident's tenant note and a crowded-out service."""
+    resident = {"id": "gpu0/xtts", "service": "xtts", "source": "argus-http", "vram_mb": 100, "tenant": "argus-echo"}
+    service = {"id": "comfyui", "adapter": "comfyui", "up": True, "crowded_out": True, "need_mb": 2048, "room_mb": 1024}
+    lease = {"lease_id": "l", "tenant": "t", "node": "gpu0", "kind": "k", "target": "in-process", "priority": "batch"}
+    granted = {"state": "granted", "created_at": "2026-01-01T00:00:00Z", "reason": "fits", "caller": "render"}
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node(residents=[resident], services=[service]))});
+        await emit("lease", {json.dumps(lease | granted | {"admissible_mb": 2048})});
+        const hints = [...document.querySelectorAll("#node-gpu0 .touch-hint")].map((e) => e.textContent);
+        const note = (id) => document.getElementById(id);
+        return [hints, note("mode-note").textContent, note("report-note").textContent, note("report-note").hidden];
+        """,
+        health=HEALTH | {"report_only": True, "mode": "admission"},
+    )
+    hints, mode, report, report_hidden = out
+    assert "tenant argus-echo: its own leases count this memory as theirs" in hints
+    assert any("iris cannot evict" in h for h in hints)
+    assert "fits · 2.0 GB admissible at grant" in hints, "the caller is already printed under the tenant"
+    assert mode == "admission enforced: leases queue, spill and evict"
+    assert report.startswith("report-only: IRIS_REPORT_ONLY is set") and not report_hidden
+
+
+def test_what_is_loaded_reads_busy_or_idle_and_an_unreachable_agent_is_not_an_empty_gpu(tmp_path: Path) -> None:
+    """``model_state`` is gpu, cpu or unloaded (argus-cortex ResidentState): only the last two are worth naming."""
+    rows = [
+        {
+            "id": f"gpu0/{n}",
+            "service": n,
+            "source": "argus-http",
+            "vram_mb": mb,
+            "busy": busy,
+            "detail": {"model_state": st},
+        }
+        for n, mb, busy, st in (("a", 4, True, "gpu"), ("b", 3, False, "gpu"), ("c", 2, False, "cpu"))
+    ]
+    gone = _node(name="gpu1", reachable=False)
+    out = dashboard(
+        tmp_path,
+        f"""
+        await emit("node", {json.dumps(_node(residents=rows))});
+        await emit("node", {json.dumps(gone)});
+        const col = (n) => rows(`#node-${{n}} table.residents tbody`).map((r) => r.at(-2));
+        return [col("gpu0"), rows("#node-gpu1 table.residents tbody")[0][0]];
+        """,
+    )
+    assert out == [["busy", "idle", "on CPU"], "Not known while the agent is unreachable."]
+
+
+def test_what_was_added_on_the_manage_tab_is_not_labelled_config(tmp_path: Path) -> None:
+    node = {"name": "gpu0", "agent_url": "http://gpu0:9110", "origin": "operator", "containers": 1}
+    out = dashboard(
+        tmp_path,
+        """
+        return [rows("table.services-all tbody")[0][2], rows("table.node-list tbody")[0][1]];
+        """,
+        services=[_service("grafana", origin="operator")],
+        registry={"tenants": [], "nodes": [node]},
+    )
+    assert out == ["added here", "added here"]

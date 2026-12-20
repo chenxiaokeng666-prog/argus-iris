@@ -41,6 +41,10 @@ code { font-family: var(--dh-mono); font-size: .92em; }
   backdrop-filter: blur(8px);
   border-block-end: 1px solid var(--dh-border);
 }
+/* On a phone the bar wraps to several rows: pinned, it would cover a fifth of the screen. */
+@media (width < 34rem) {
+  .bar { position: static; }
+}
 .brand, .status { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .brand h1 { display: flex; line-height: 0; }
 .lockup { block-size: 26px; inline-size: auto; }
@@ -155,7 +159,7 @@ a.sum:hover { border-color: var(--dh-highlight); }
 .node-error a { color: inherit; }
 .node-error .raw { display: block; margin-block-start: .2rem; opacity: .8; background: none; padding: 0; }
 .empty.first-run { max-inline-size: 70ch; color: var(--dh-text); line-height: 1.6; }
-.empty.first-run .btn { display: inline-flex; margin-block-start: .75rem; text-decoration: none; }
+.empty.first-run .btn { display: flex; align-items: center; inline-size: fit-content; margin-block-start: .75rem; text-decoration: none; }
 
 /* A broker without a caller token refuses every write: no buttons that can only fail (the notice says why). Forgetting
    or approving a node takes the operator token instead. */
@@ -230,14 +234,18 @@ td.actions { text-align: end; }
 .svc-err.would { font-style: italic; }
 .svc-err.alert { color: var(--dh-warn-ink); }
 /* A title tooltip needs a cursor. A touch screen reads the same words as a line instead (app.js touchHint). */
-.svc-err.touch-hint { display: none; }
+.svc-err.touch-hint, .touch-only { display: none; }
 @media (hover: none), (pointer: coarse) {
   .svc-err.touch-hint { display: block; font-weight: normal; }
+  .touch-only { display: block; }
   td.num .touch-hint, td.actions .touch-hint { margin-inline-start: auto; }
 }
 /* No button, no line about it. */
-body[data-writes="off"] td.actions .touch-hint,
-body[data-report-only] td.actions .touch-hint { display: none; }
+body[data-writes="off"] td.actions .touch-hint:not([data-needs]),
+body:not([data-operator="on"]) .touch-hint[data-needs="operator"],
+body[data-report-only] .btn[data-act] + .touch-hint { display: none; }
+.chip-notes { margin-block: .5rem 0; color: var(--dh-muted); font-size: var(--dh-text-2xs); }
+.chip-notes p { margin: 0; }
 
 td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs); font-weight: normal; overflow-wrap: anywhere; }
 .placements { list-style: none; margin: 0; padding: 0; display: grid; gap: .15rem; }
@@ -262,6 +270,7 @@ td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs);
   td[data-label]:not(:first-child)::before {
     content: attr(data-label) ": "; color: var(--dh-muted); font-size: var(--dh-text-2xs);
   }
+  tbody th { display: block; border: 0; padding: .15rem 0; font-size: var(--dh-text-xs); color: var(--dh-text); }
   td:first-child { font-weight: 600; }
   td:empty { display: none; }
   td.num .touch-hint, td.actions .touch-hint { margin-inline-start: 0; }
@@ -275,10 +284,12 @@ td .sub { display: block; color: var(--dh-muted); font-size: var(--dh-text-2xs);
 .steps li { padding-inline-start: .25rem; }
 .snippet { position: relative; }
 .snippet pre {
-  margin: 0; padding: .7rem 4.5rem .7rem .8rem; overflow-x: auto; border-radius: 8px;
+  margin: 0; padding: 2.6rem .8rem .7rem; overflow-x: auto; border-radius: 8px;
   background: var(--dh-surface-2); border: 1px solid var(--dh-border); font-size: var(--dh-text-xs); line-height: 1.5;
 }
-.snippet.wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.snippet.wrap pre { padding: .7rem 4.5rem .7rem .8rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* A long line scrolls, so it would run under the Copy button: the text starts below it, taller under a finger. */
+@media (pointer: coarse) { .snippet:not(.wrap) pre { padding-block-start: 3.4rem; } }
 .copy { position: absolute; inset-block-start: .4rem; inset-inline-end: .4rem; }
 .copy-button { background: var(--dh-surface); }
 .copy-button[data-copied] { border-color: var(--dh-success); color: var(--dh-success-ink); }
@@ -307,7 +318,7 @@ dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: rgb(0 0 0 / .45); overflow: hidden; overscroll-behavior: contain; }
 dialog h2 { font-size: var(--dh-text-xl); margin-block-end: .5rem; }
 dialog label { display: block; font-weight: 600; margin-block: .75rem .25rem; }
-dialog input {
+dialog input, .manage-form input:not([type="checkbox"]) {
   width: 100%; font: inherit; font-family: var(--dh-mono); padding: .4rem .5rem; border-radius: 6px;
   border: 1px solid var(--dh-border); background: var(--dh-bg); color: var(--dh-text);
 }
