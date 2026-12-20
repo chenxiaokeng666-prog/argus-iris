@@ -11,6 +11,16 @@ def test_cuda_visible_devices_is_paired_with_pci_bus_order() -> None:
     assert "CUDA_VISIBLE_DEVICES" in text
 
 
+def test_agent_reads_are_not_an_open_snapshot_for_prometheus() -> None:
+    """DESIGN.md must not offer an unauthenticated /snapshot as the Prometheus scrape."""
+    text = (ROOT / "DESIGN.md").read_text()
+    assert "reads (`/snapshot`, `/metrics`, `/health`) need no token" not in text
+    assert "monitoring network" in text
+    assert "loopback proxy" in text
+    assert "Prometheus scrapes `/metrics`" in text
+    assert "behind the broker→agent token" in text
+
+
 def test_the_docker_socket_is_described_as_root_equivalent() -> None:
     text = (ROOT / "docs" / "compatibility.md").read_text()
     assert "host-root-equivalent" in text

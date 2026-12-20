@@ -23,6 +23,8 @@ services:
     runtime: nvidia
     pid: host                     # NVML reports host PIDs
     cgroup: host                  # else /proc/<pid>/cgroup paths are relative (/../..) and anon memory is unreadable
+    # Monitoring network or loopback (HOST_IP). Not the open LAN: the port is host access. Prometheus
+    # scrapes /metrics; /snapshot's inventory is not a scrape target (DESIGN.md).
     ports:
       - "${HOST_IP:-127.0.0.1}:9110:9110"
     # Its own network: when compose.yaml runs the broker alongside, the broker still reaches it at the host's LAN
