@@ -610,9 +610,10 @@ class Registry:
                 continue
             port, why = _port(r, entry)
             paths = (r.health_path, r.unload_path, r.evict_path, r.warm_path, _scheme_path(r.base_url)[1])
-            if not all(x.isascii() and x.isprintable() for x in paths if x):
-                # An operator approves by reading these: invisible or right-to-left characters would disguise them.
-                port, why = None, "a path holds characters other than printable ASCII"
+            if not all(x.isascii() and x.isprintable() and " " not in x for x in paths if x):
+                # An operator approves by reading these: invisible or right-to-left characters would disguise them, and
+                # spaces would let a path pass for the rest of the row.
+                port, why = None, "a path holds spaces or characters other than printable ASCII"
             if port is None:
                 p.reason = why
                 out.append((p, None))
@@ -920,9 +921,10 @@ def approval_target(svc: RegisteredService, resident: TenantResident) -> dict[st
 
 def approval_id(tenant: str, resident: str, node: str, target: dict[str, Any]) -> str:
     """Any change to the target (another port, container, path or lease target) or to whose it is gives another id,
-    so it needs approving again."""
+    so it needs approving again. The digest is whole: whoever writes manifests picks every path, and could search for
+    a harmless one and a hostile one with the same shortened id."""
     what = json.dumps([tenant, resident, node, target], sort_keys=True)
-    return hashlib.sha256(what.encode()).hexdigest()[:16]
+    return hashlib.sha256(what.encode()).hexdigest()
 
 
 def _same_id(a: str, b: str) -> bool:

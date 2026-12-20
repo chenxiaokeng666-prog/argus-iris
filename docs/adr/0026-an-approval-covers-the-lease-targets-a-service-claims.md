@@ -34,7 +34,8 @@ covers the node, adapter, address, container, every path, `admin_auth` and the l
 adapter and the service half of its `target`), so any change needs a new approval, and going back to an approved shape
 does not. The service id is not covered apart from these: it is the resident's name, or is built from the tenant, name
 and node. The dashboard shows all of it beside **Approve** (`approval_target` in `broker/registry.py`). Approvals end
-when the tenant is purged. Config-file and operator services need none.
+when the tenant is purged. Config-file and operator services need none. An id is a whole SHA-256: the registrant picks
+the paths, so a shortened one could be searched for two manifests that share it.
 
 A registration saved before approvals existed (0.5.0 and earlier) is approved as its services are first placed, as in
 ADR-0025: the same resident and manifest node, once per node, within `registration_ttl_s` of the first start, whatever

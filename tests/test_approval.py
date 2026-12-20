@@ -174,6 +174,13 @@ def test_the_registry_shows_everything_an_approval_covers(env) -> None:
         hidden = client.post("/tenants", json=manifest("/admin/\u202estatus"), headers=CALLER).json()["placements"]
         assert "printable ASCII" in hidden[0]["reason"] and "approval" not in hidden[0]
 
+        # A space would let a base_url's path pass for the rest of the row the operator reads.
+        forged = manifest()
+        forged["residents"][0]["base_url"] = "http://x:8000/ takes leases for r"
+        spaced = client.post("/tenants", json=forged, headers=CALLER).json()["placements"]
+        assert "spaces" in spaced[0]["reason"] and "approval" not in spaced[0]
+        assert len(before["approval"]) == 64  # a whole SHA-256: a shortened one can be collided by the registrant
+
 
 def test_an_unapproved_service_gets_no_lease_placed_on_it(env) -> None:
     broker = make([])
