@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -12,10 +13,12 @@ from argus_cortex.gpu_wire import LEASE_VERSION, GpuConstraints, Heartbeat, Leas
 from fastapi.testclient import TestClient
 
 from argus_iris.broker.config import BrokerConfig
-from argus_iris.broker.leases import LeaseBook
+from argus_iris.broker.leases import AGING_S, LeaseBook
+from argus_iris.broker.policy import Policy
 from argus_iris.broker.state import Broker
 from argus_iris.models import GpuInfo, NodeLedger, NodeState, Resident, ResidentSource, ServiceState
-from argus_iris.server.app import create_app
+from argus_iris.read_surface import StreamReady
+from argus_iris.server.app import create_app, event_stream
 
 CONFIG = BrokerConfig.model_validate(
     {
@@ -558,3 +561,95 @@ def test_a_long_poll_that_times_out_leaves_no_waiter(world):
 
     asyncio.run(run())
     assert rec.lease_id not in book._waiters and not book._polling
+
+
+async def test_the_read_routes_and_the_stream_say_each_queued_leases_place(monkeypatch) -> None:
+    """#147: the serving order is not arrival order, and a lease is sent again when only its place changes."""
+    monkeypatch.setenv("ARGUS_GPU_BROKER_TOKEN", "t")
+    broker = Broker(CONFIG.model_copy(update={"admission": "enforce"}), policy=Policy())
+    broker.nodes["rtx3090"] = node("rtx3090", admissible=1000)
+    app = create_app(broker=broker, poll=False)
+
+    def ask(tenant: str, priority: str):
+        here = GpuConstraints(node="rtx3090")
+        req = LeaseRequest(tenant=tenant, target="in-process", vram_mb=5000, priority=priority, constraints=here)
+        return broker.leases.request(req)
+
+    first = ask("first", "batch")
+
+    async def still_connected() -> bool:
+        return False
+
+    stream = event_stream(broker, StreamReady(mode="admission", report_only=False), still_connected)
+
+    async def until(tenant: str, position: int | None) -> None:
+        """Read to the lease event saying *tenant* is at *position*; a changed ``reason`` sends others between."""
+        async with asyncio.timeout(5):
+            async for chunk in stream:
+                if not chunk.startswith("event: lease"):
+                    continue
+                data = json.loads(chunk.split("data: ", 1)[1])
+                if (data["tenant"], data["position"]) == (tenant, position):
+                    return
+
+    try:
+        await until("first", 0)  # the replay
+        later = ask("later", "interactive")
+        await until("later", 0)
+        await until("first", 1)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://iris") as client:
+            listed = (await client.get("/leases")).json()
+            assert {r["tenant"]: r["position"] for r in listed} == {"first": 1, "later": 0}
+            queue = (await client.get("/queue")).json()
+            assert [(r["tenant"], r["position"]) for r in queue] == [("first", 1), ("later", 0)]
+            broker.leases.release(later.lease_id, LeaseRelease())
+            await until("later", None)
+            await until("first", 0)
+            ended = (await client.get("/leases", params={"all": True})).json()
+            assert {r["tenant"]: r["position"] for r in ended} == {"first": 0, "later": None}
+    finally:
+        await stream.aclose()
+    assert first.state == "queued"
+
+
+async def test_the_stream_sends_a_queued_lease_again_when_only_waiting_moved_it(monkeypatch) -> None:
+    """A lease climbs a class by waiting (AGING_S), which changes no record: the next keepalive says so."""
+    monkeypatch.setattr("argus_iris.server.app.SSE_KEEPALIVE_S", 0.01)
+    now = [datetime(2026, 1, 1, tzinfo=UTC)]
+    broker = Broker(CONFIG.model_copy(update={"admission": "enforce"}), policy=Policy())
+    broker.leases._clock = lambda: now[0]
+    broker.nodes["rtx3090"] = node("rtx3090", admissible=1000)
+
+    def ask(tenant: str, priority: str) -> None:
+        here = GpuConstraints(node="rtx3090")
+        req = LeaseRequest(tenant=tenant, target="in-process", vram_mb=5000, priority=priority, constraints=here)
+        broker.leases.request(req)
+
+    ask("old", "background")
+    now[0] += timedelta(seconds=1)
+    ask("new", "batch")
+
+    async def still_connected() -> bool:
+        return False
+
+    stream = event_stream(broker, StreamReady(mode="admission", report_only=False), still_connected)
+    seen: list[tuple[str, int]] = []
+    ready = False
+    try:
+        async with asyncio.timeout(5):
+            async for chunk in stream:
+                if chunk.startswith("event: lease"):
+                    data = json.loads(chunk.split("data: ", 1)[1])
+                    seen.append((data["tenant"], data["position"]))
+                if chunk.startswith("event: ready"):
+                    assert sorted(seen) == [("new", 0), ("old", 1)]
+                    seen.clear()
+                    ready = True
+                    now[0] += timedelta(
+                        seconds=AGING_S - 1
+                    )  # "old" has waited AGING_S: batch now, and it arrived first
+                if ready and len(seen) == 2:
+                    break
+    finally:
+        await stream.aclose()
+    assert sorted(seen) == [("new", 1), ("old", 0)]
