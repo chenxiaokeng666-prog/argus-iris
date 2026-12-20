@@ -22,3 +22,15 @@ def test_the_home_assistant_guide_says_the_token_needs_a_trusted_link() -> None:
     text = (ROOT / "docs" / "home-assistant.md").read_text()
     assert "TLS" in text
     assert "Plain HTTP" in text
+
+
+def test_the_home_assistant_sensors_degrade_when_the_node_is_missing() -> None:
+    # A missing gpu0 node makes `first` return Undefined; `.gpu` on that raises in Jinja, so every
+    # gpu0 lookup needs a default, and the availability guard must read `.get('gpu')`: on `{}`,
+    # `.gpu` is Undefined and `Undefined is not none` is true, which would keep the sensor available.
+    text = (ROOT / "docs" / "home-assistant.md").read_text()
+    lookups = text.count("selectattr('name', 'eq', 'gpu0') | first")
+    assert lookups > 0
+    assert text.count("selectattr('name', 'eq', 'gpu0') | first | default({})") == lookups
+    assert "| first | default({})).get('gpu') is not none" in text
+    assert ").gpu is not none" not in text
