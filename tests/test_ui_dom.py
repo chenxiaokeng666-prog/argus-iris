@@ -58,7 +58,13 @@ def dashboard(tmp_path: Path, script: str, **routes: object) -> object:
     spec = {
         "page": next(n for n in tree.open[0][2] if isinstance(n, list)),
         "app": (tmp_path / "app.js").as_uri(),
-        "routes": {"health": HEALTH, "config": CONFIG, "services": [], "registry": {"tenants": [], "nodes": []}}
+        "routes": {
+            "health": HEALTH,
+            "config": CONFIG,
+            "nodes": [],
+            "services": [],
+            "registry": {"tenants": [], "nodes": []},
+        }
         | routes,
         "session": {"iris-broker-token": "c", "iris-operator-token": "o"},
         "script": script,
