@@ -75,7 +75,8 @@ when advertising fails, the broker logs `zeroconf_not_advertised` with the reaso
 1. **Deploy 0.5.0 or later, not 0.3.x or 0.4.x, through Octopus.** Before 0.5.0 the render step wrote the config
    `root:root`, mode 640, which the release's own `check` cannot read: the step fails with
    `Permission denied: '/cfg/iris.yaml.next'`. 0.5.0's scripts give the deploy directory and its files group 8120. By
-   hand, run `chgrp -R 8120 /srv/argus-iris/<environment>` once instead.
+   hand, run `chgrp -R 8120 <deploy directory>` once instead
+   (`IRIS_DEPLOY_ROOT`; its default is set in `.octopus/scripts/deploy-broker.sh`).
 2. **Stop the old broker, then chown its state volume, then start the new one.** Changing the volume while 0.2.x still
    runs does not hold: it rewrites `registrations.json` as root, mode 600, at its next registration. The new broker
    then logs `registrations_unreadable`, starts with no registrations, and replaces the file at its first save. The
@@ -95,7 +96,7 @@ so they run the same from a shell as from Octopus. On the broker host, from a ch
 
 ```bash
 export IRIS_ENV=production IRIS_TAG=0.5.0 HOST_IP=<the LAN address services bind to>
-# Writes /srv/argus-iris/production/{iris,policy}.yaml.next and checks them with the release's own image.
+# Writes {iris,policy}.yaml.next in the deploy directory (IRIS_DEPLOY_ROOT) and checks them with the release's own image.
 IRIS_CONFIG_BODY="$(cat iris.yaml)" IRIS_POLICY_BODY="$(cat policy.yaml)" sudo -E .octopus/scripts/render-config.sh
 # Swaps the files in and restarts the broker only when something changed.
 sudo -E .octopus/scripts/deploy-broker.sh
@@ -103,7 +104,7 @@ sudo -E .octopus/scripts/deploy-broker.sh
 
 `render-config.sh` prints the diff against the deployed files and an `approval` list: read it before you run
 `deploy-broker.sh`. Tokens can be exported with the rest: `deploy-broker.sh` writes the ones it is given to
-`/srv/argus-iris/production/secrets/broker.env` ([Tokens](#tokens)) and never passes them to compose. Tokens it is not
+`secrets/broker.env` in the deploy directory ([Tokens](#tokens)) and never passes them to compose. Tokens it is not
 given stay in that file as they are: to remove one, delete its line and restart the broker. On each GPU host:
 
 ```bash
@@ -213,12 +214,12 @@ file still wins: an id or node name it holds cannot be taken, and `GET /config` 
 ```bash
 OP="Authorization: Bearer $IRIS_OPERATOR_TOKEN"
 # Can the broker reach it? Steps, and what to try for the one that failed (firewall rules per OS, loopback binds…)
-curl -s -H "$OP" -H 'Content-Type: application/json' -d '{"url": "http://192.168.1.20:11434/api/tags"}' \
+curl -s -H "$OP" -H 'Content-Type: application/json' -d '{"url": "http://192.0.2.20:11434/api/tags"}' \
   http://localhost:8120/operator/probe
-curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' -d '{"agent_url": "http://192.168.1.20:9110"}' \
+curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' -d '{"agent_url": "http://192.0.2.20:9110"}' \
   http://localhost:8120/operator/nodes/lab
 curl -s -X PUT -H "$OP" -H 'Content-Type: application/json' \
-  -d '{"node": "lab", "adapter": "ollama", "base_url": "http://192.168.1.20:11434", "token": "optional"}' \
+  -d '{"node": "lab", "adapter": "ollama", "base_url": "http://192.0.2.20:11434", "token": "optional"}' \
   http://localhost:8120/operator/services/ollama-lab
 curl -s -H "$OP" http://localhost:8120/operator            # what operators added; tokens show as set or not
 ```
