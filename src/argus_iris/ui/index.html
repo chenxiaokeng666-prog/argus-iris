@@ -129,7 +129,7 @@
             <pre tabindex="0"><code id="snippet-yaml"></code></pre>
             <span class="copy"><button type="button" class="btn ghost copy-button" data-copy="snippet-yaml" aria-label="Copy iris.yaml services example">Copy</button><span class="copy-tip" role="status"></span></span>
           </div>
-          <p class="meta">Any other HTTP service (vLLM, llama.cpp, LM Studio) works with <code>adapter: external</code> and
+          <p class="meta">Any other HTTP service (vLLM, LM Studio) works with <code>adapter: external</code> and
             its health path: iris then shows it up or down and counts its memory.
             <a href="https://github.com/smk762/argus-iris/blob/dev/docs/compatibility.md#workloads-without-their-own-adapter" target="_blank" rel="noopener">More</a></p>
           <p>Or add it from <a href="#manage" data-show="add-service">Manage</a>, with no restart: it tests the address
@@ -325,6 +325,7 @@ residents:
         <select id="svc-adapter" name="adapter" required data-error="svc-adapter-error">
           <option value="ollama">Ollama</option>
           <option value="comfyui">ComfyUI</option>
+          <option value="llama-cpp">llama.cpp server</option>
           <option value="argus-http">Argus service (resident contract)</option>
           <option value="external">Other HTTP service (up or down only)</option>
         </select>

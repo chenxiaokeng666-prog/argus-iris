@@ -11,6 +11,7 @@ from argus_iris.broker.adapters.base import Adapter, ModelReading, ServiceReadin
 from argus_iris.broker.adapters.comfyui import ComfyUIAdapter
 from argus_iris.broker.adapters.external import ExternalAdapter
 from argus_iris.broker.adapters.http import ArgusHttpAdapter
+from argus_iris.broker.adapters.llamacpp import LlamaCppAdapter
 from argus_iris.broker.adapters.ollama import OllamaAdapter
 from argus_iris.broker.config import RegisteredService, ServiceConfig
 
@@ -35,6 +36,8 @@ def build_adapter(service: ServiceConfig) -> Adapter:
             return ComfyUIAdapter(service)
         case "ollama":
             return OllamaAdapter(service)
+        case "llama-cpp":
+            return LlamaCppAdapter(service)
         case "argus-http":
             return ArgusHttpAdapter(service)
         case "external":

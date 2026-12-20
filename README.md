@@ -32,7 +32,7 @@ It runs **standalone**: one machine, one GPU, no other software needed. It is al
        ▼                                   ▼                   ▼
  ┌───────────────────────── broker (:8120) ─────────────────────────┐
  │  queue and admission · VRAM ledger · residency policy · registry │
- │  adapters: ComfyUI · Ollama · argus-http · external              │
+ │  adapters: ComfyUI · Ollama · llama.cpp · argus-http · external  │
  └────────┬──────────────────────┬──────────────────────┬───────────┘
    agent @ rtx3090        agent @ rtx4060        agent @ gtx1070
    NVML, cgroups, allow-listed container start/stop/restart

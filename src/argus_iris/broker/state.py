@@ -26,6 +26,7 @@ from argus_iris.broker.leases import LeaseBook, LeaseRecord
 from argus_iris.broker.policy import Policy, unenforce
 from argus_iris.broker.registry import Registry
 from argus_iris.broker.residency import Residency
+from argus_iris.broker.resident_facts import no_unload
 from argus_iris.models import (
     GpuProcess,
     NodeLedger,
@@ -424,7 +425,7 @@ class Broker:
                 pinned.add(r.id)
             elif not (
                 (r.source == ResidentSource.PROCESS and r.tenant is None)
-                or (r.source == ResidentSource.EXTERNAL and r.service not in stoppable)
+                or (no_unload(r) and r.service not in stoppable)
                 or r.detail.get("model_state") in ("unloaded", "cpu", "error")
                 or self.residency.evicted(r)
             ):

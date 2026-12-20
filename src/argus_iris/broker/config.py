@@ -45,7 +45,7 @@ class ServiceConfig(BaseModel):
     node: str
     # external: a service outside the suite (Immich's ML server) read for up/down only, through health_path; its VRAM
     # is attributed through `container` like any other.
-    adapter: Literal["comfyui", "ollama", "argus-http", "external"]
+    adapter: Literal["comfyui", "ollama", "llama-cpp", "argus-http", "external"]
     base_url: str
     # More lease target names this service answers (#40), beside its id and adapter: ``serves: [xtts]`` lets a lease
     # for target ``xtts`` be placed on it too, so one target can have a service on each of several nodes.
@@ -65,7 +65,8 @@ class ServiceConfig(BaseModel):
     # Name of an environment variable holding a bearer token sent on every request to this service (rag-chat's
     # resident gateway needs one even for reads; ARGUS_ADMIN_TOKEN guards /admin/*). Never the token itself.
     token_env: str | None = None
-    # external only: how iris may free it. None: it cannot (observe only; an evict is refused). "stop": the node's
+    # external, or a single-model llama-cpp server (a router is freed through its unload route instead): how iris may
+    # free it. None: it cannot (observe only; an evict is refused). "stop": the node's
     # agent stops the container (its own IRIS_AGENT_CONTAINERS allowlist still applies) and a warm starts it again.
     # For a service whose clients fall back elsewhere when it is down (Immich to its CPU ML), so a stop costs speed,
     # not an outage. Admission stops it only while a policy rule matching it says `enforce: true`.
@@ -73,8 +74,8 @@ class ServiceConfig(BaseModel):
 
     @model_validator(mode="after")
     def _check_evict_by(self) -> ServiceConfig:
-        if self.evict_by and (self.adapter != "external" or not self.container):
-            raise ValueError(f"{self.id}: evict_by needs adapter: external and a container")
+        if self.evict_by and (self.adapter not in ("external", "llama-cpp") or not self.container):
+            raise ValueError(f"{self.id}: evict_by needs adapter: external or llama-cpp, and a container")
         return self
 
     @property
@@ -87,7 +88,9 @@ class ServiceConfig(BaseModel):
         return target is not None and target in (self.id, self.adapter, *self.serves)
 
     def headers(self) -> dict[str, str]:
-        token = os.environ.get(self.token_env, "") if self.token_env else ""
+        # Stripped: a trailing newline makes an illegal header, and the client's error for that quotes the token into
+        # the service's ``error`` on the read routes.
+        token = os.environ.get(self.token_env, "").strip() if self.token_env else ""
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     @field_validator("base_url")

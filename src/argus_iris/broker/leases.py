@@ -85,6 +85,7 @@ from pydantic import BaseModel
 
 from argus_iris.broker.config import BrokerConfig
 from argus_iris.broker.policy import Policy
+from argus_iris.broker.resident_facts import no_unload
 from argus_iris.models import NodeState, Resident, ResidentSource, ServiceState
 
 log = structlog.get_logger("argus_iris.leases")
@@ -214,6 +215,13 @@ def _model_key(name: str | None) -> str | None:
     return name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
 
 
+def _model_keys(r: Resident) -> set[str | None]:
+    """The models *r* has loaded, as :func:`_model_key` compares them. A llama-server is one resident with no model of
+    its own: its ``detail.models`` names them."""
+    names = r.detail.get("models", []) if r.source == ResidentSource.LLAMA_CPP else [r.model]
+    return {_model_key(n) for n in names} - {None}
+
+
 def _cc(raw: str | None) -> float | None:
     try:
         return float(raw) if raw else None
@@ -236,7 +244,7 @@ def _new_mb(rec: LeaseRecord, state: NodeState, leaving: Set[str] = frozenset())
     its working set (DESIGN.md, Admission). A resident in *leaving* (ids being evicted for a queued lease) does not
     count as loaded: its memory is promised to that lease, and the model has to be loaded again."""
     model = _model_key(target_model(rec.target))
-    loaded = model is not None and any(_model_key(r.model) == model and r.id not in leaving for r in state.residents)
+    loaded = model is not None and any(model in _model_keys(r) and r.id not in leaving for r in state.residents)
     return rec.working_mb + (0 if loaded else (rec.model_mb or 0))
 
 
@@ -545,9 +553,9 @@ class LeaseBook:
         # beats every ttl/3 is never reclaimed early).
         rec.expires_at = now + timedelta(seconds=min(rec.ttl_s, max(FIRST_BEAT_S, rec.ttl_s / 2)))
         if where:
-            key = (where.node, _model_key(target_model(rec.target)) or where.service or "")
-            self._last_class[key], self._last_grant[key] = rec.priority, now
             self._services[rec.lease_id] = where.service
+            key = (where.node, self._use_key(rec) if where.service else _model_key(target_model(rec.target)) or "")
+            self._last_class[key], self._last_grant[key] = rec.priority, now
         log.info(
             "lease_granted",
             lease=rec.lease_id,
@@ -921,7 +929,7 @@ class LeaseBook:
         return self._last_class.get((r.node, _model_key(r.model) or r.service), "background")
 
     def _stoppable(self, r: Resident) -> bool:
-        """An external resident admission may stop: ``evict_by: stop``, and a policy rule matching it enforced. A
+        """A resident with no unload route (:func:`no_unload`) that admission may stop: ``evict_by: stop``, and a policy rule matching it enforced. A
         stop takes the whole service away (its clients fall back), so it is opted into per resident, observe first."""
         svc = next((s for s in self.config.services if s.id == r.service and s.node == r.node), None)
         rule = self.policy.rule_for(r)
@@ -971,14 +979,16 @@ class LeaseBook:
                 r.source == ResidentSource.PROCESS  # no adapter to evict it
                 or r.service in pending  # iris sends it nothing until an operator approves it
                 or (r.tenant is not None and r.tenant == rec.tenant)  # the tenant's own: evicting it is self-defeating
-                or (r.source == ResidentSource.EXTERNAL and not self._stoppable(r))
+                # Nor stop the very server the lease is to call.
+                or (no_unload(r) and (r.service == where.service or not self._stoppable(r)))
+                or wanted in _model_keys(r)  # it has the model this lease is for
                 or (not freed_up and (r.busy or r.idle_s is None or r.idle_s < self.config.admission_min_idle_s))
                 or r.id in busy
                 or (failed and (now - failed).total_seconds() < EVICT_RETRY_S)
                 or r.detail.get("model_state") in _FREED_STATES  # holds only a context: evicting frees nothing
                 or any(fnmatch.fnmatchcase(r.id, pat) for pat in self.config.pinned)
                 or self._pinned(r)
-                or (key is not None and (key == wanted or key in in_use_models))
+                or (key is not None and key in in_use_models)
                 or (key is None and r.service in in_use_services)
                 or theirs < mine  # a higher class than the request
             ):
@@ -1287,7 +1297,10 @@ class LeaseBook:
     # --- views ---------------------------------------------------------------------------------------------------
 
     def _use_key(self, rec: LeaseRecord) -> str:
-        return _model_key(target_model(rec.target)) or self._services.get(rec.lease_id) or target_service(rec.target)
+        placed = self._services.get(rec.lease_id)
+        if placed and any(s.id == placed and s.adapter == "llama-cpp" for s in self.config.services):
+            return placed  # one resident for the whole server, whatever model the lease names
+        return _model_key(target_model(rec.target)) or placed or target_service(rec.target)
 
     @staticmethod
     def _resident_key(r: Resident) -> str:

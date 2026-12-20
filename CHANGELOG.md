@@ -24,6 +24,10 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 ### Added
 
+- `adapter: llama-cpp` for llama.cpp's `llama-server` (#208): the models it has loaded and whether it is working. A
+  router is evicted with `POST /models/unload`, confirmed by NVML; a single-model server has no unload route and is
+  freed only with `evict_by: stop`. Start it with `--metrics`, or iris's `/slots` read keeps it from sleeping. A new
+  `source` value, `llama-cpp`, in the read surface. See [compatibility.md](docs/compatibility.md#llamacpps-server).
 - `GET /leases`, `GET /queue` and the `lease` events of `GET /events` carry `position`, a queued lease's place in the
   queue (read surface 1.1), and a queued lease is sent again when its place changes. The dashboard lists queued leases
   in the order the broker will serve them, after the granted ones, and shows each one's place (#147).

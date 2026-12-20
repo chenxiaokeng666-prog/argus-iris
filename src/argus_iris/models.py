@@ -120,6 +120,7 @@ class ActionResult(BaseModel):
 class ResidentSource(StrEnum):
     COMFYUI = "comfyui"
     OLLAMA = "ollama"
+    LLAMA_CPP = "llama-cpp"
     ARGUS_HTTP = "argus-http"
     EXTERNAL = "external"  # a configured service outside the suite, read for up/down only
     PROCESS = "process"  # a GPU process no configured service claims

@@ -1218,6 +1218,7 @@
       "enum": [
         "comfyui",
         "ollama",
+        "llama-cpp",
         "argus-http",
         "external",
         "process"
@@ -1230,7 +1231,7 @@
       "description": "One row of ``GET /services``: a service iris reads, as configured. Whether it is up now, and what it holds, is\non its node (``NodeState.services``, ``NodeState.residents``). A row carries more of the service's configuration\nthan this; only these fields are promised.",
       "properties": {
         "adapter": {
-          "description": "comfyui, ollama, argus-http or external; a later minor may add one.",
+          "description": "comfyui, ollama, llama-cpp, argus-http or external; a later minor may add one.",
           "title": "Adapter",
           "type": "string"
         },
