@@ -87,12 +87,15 @@ every file mode 0644), so nothing in the package is executable, although GitHub'
 |---|---|---|---|---|
 | 1 | Render broker config | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/render-config.sh"` |
 | 2 | Approve policy change | Manual intervention; run condition `#{Octopus.Action[Render broker config].Output.NeedsApproval}`; instructions show `#{Octopus.Action[Render broker config].Output.ApprovalReasons}` | Production | |
-| 3 | Deploy agents | tag `iris-agent`, rolling, window 1 | Production | `bash "$REPO_DIR/scripts/deploy/deploy-agent.sh"` |
-| 4 | Deploy broker | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/deploy-broker.sh"` |
+| 3 | Deploy broker | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/deploy-broker.sh"` |
+| 4 | Deploy agents | tag `iris-agent`, rolling, window 1 | Production | `bash "$REPO_DIR/scripts/deploy/deploy-agent.sh"` |
 | 5 | Verify | tag `iris-broker` | both | `bash "$REPO_DIR/scripts/deploy/verify.sh"` |
 
 Step 1 also references the **GHCR** feed package `smk762/argus-iris` as `argus-iris` (not acquired). Its version becomes
 `IRIS_TAG` and the release trigger watches it.
+
+The broker goes before the agents: an agent with a token answers `/snapshot` only to a broker that sends one
+([ADR-0024](../docs/adr/0024-admin-reads-and-agent-snapshots-need-a-token.md)).
 
 Nothing on a host changes before the approval: step 1 only writes `.next` files beside the deployed ones. A rejected
 change therefore leaves the agents and the broker on the release they were running.

@@ -100,6 +100,18 @@ def test_the_registry_renders_services_tenants_and_nodes(tmp_path: Path) -> None
                 "placements": [
                     {"resident": "xtts", "service": "xtts", "node": "gpu0"},
                     {"resident": "piper", "reason": "no container"},
+                    {
+                        "resident": "r",
+                        "service": "r",
+                        "node": "gpu0",
+                        "approval": "0123456789abcdef",
+                        "approved": False,
+                        "target": {
+                            "adapter": "argus-http",
+                            "base_url": "http://gpu0:8000",
+                            "lease_targets": ["argus-http", "comfyui", "r"],
+                        },
+                    },
                 ],
             }
         ],
@@ -118,7 +130,7 @@ def test_the_registry_renders_services_tenants_and_nodes(tmp_path: Path) -> None
         const table = (name) => rows(`table.${name} tbody`);
         const out = { services: table("services-all"), tenants: table("tenants"), nodes: table("node-list") };
         out.count = document.getElementById("count-services").textContent;
-        document.querySelector("table.tenants tbody .btn").click();
+        document.querySelector("table.tenants tbody .btn.ghost").click();
         await settle();
         document.getElementById("confirm-dialog").close("confirm");
         await settle();
@@ -134,7 +146,9 @@ def test_the_registry_renders_services_tenants_and_nodes(tmp_path: Path) -> None
     assert ollama[4] == "not polled yet" and "agent can start it" in ollama[5] and ollama[6].startswith("Warm")
     assert xtts[2] == "registeredargus-echolapsed: kept while its container exists" and xtts[6] == ""
     (tenant,) = out["tenants"]
-    assert tenant[1] == "xtts → gpu0/xttspiper → no container" and tenant[4].startswith("Forget")
+    assert tenant[1].startswith("xtts → gpu0/xttspiper → no container")
+    # Beside Approve: the leases it would take, not only where it is (#238).
+    assert "takes leases for argus-http, comfyui, r" in tenant[1] and tenant[4].startswith("Approve")
     config, announced = out["nodes"]
     assert config[1] == "config" and config[4] == ""
     assert "not approved" in announced[2]

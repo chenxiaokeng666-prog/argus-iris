@@ -378,6 +378,28 @@ def test_pasting_an_ollama_url_keeps_the_base_path() -> None:
     assert out == {"base": "/ollama", "health": "/ollama"}
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run manage.js's base URL")
+@pytest.mark.parametrize(
+    ("adapter", "base", "want"),
+    [("vllm", "/v1", ""), ("ollama", "/proxy/v1", "/proxy"), ("sglang", "/v1/models", ""), ("comfyui", "/v1", "/v1")],
+)
+def test_a_pasted_openai_base_url_loses_its_v1(adapter: str, base: str, want: str) -> None:
+    src = (resources.files("argus_iris") / "ui" / "manage.js").read_text()
+    probes = "{ ollama: '/api/tags', comfyui: '/system_stats', vllm: '/v1/models', sglang: '/v1/models' }"
+    fields = f"{{ adapter: {{ value: '{adapter}' }}, scheme: {{}}, host: {{}}, port: {{}} }}"
+    script = "\n".join(
+        [
+            f"const PROBE_PATH = {probes};",
+            f"const svcForm = {{ elements: {fields}, dataset: {{ base: '{base}', pathPasted: '1' }} }};",
+            "const svcPathed = () => false; const joinUrl = (_s, _h, _p, path) => path;",
+            _js_function(src, "function svcBaseUrl"),
+            "console.log(JSON.stringify(svcBaseUrl()));",
+        ]
+    )
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == want
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run pair.js's command")
 def test_the_pair_command_publishes_the_agent_on_one_address_only() -> None:
     src = (resources.files("argus_iris") / "ui" / "pair.js").read_text()
@@ -392,6 +414,7 @@ def test_the_pair_command_publishes_the_agent_on_one_address_only() -> None:
         subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
     )
     assert "-p 192.168.1.20:9110:9110 " in filled
+    assert "-e IRIS_AGENT_URL=http://192.168.1.20:9110 " in filled
     assert "-p GPU-MACHINE-ADDRESS:9110:9110 " in blank and "-p 9110:9110" not in blank
 
 

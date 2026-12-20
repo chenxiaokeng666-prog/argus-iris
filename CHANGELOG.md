@@ -10,13 +10,17 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
 
 - **Upgrade the broker before the agents.** An agent with `IRIS_AGENT_TOKEN` now wants a token on `/snapshot`; an
   older broker sends none and would see the node as down. A node added from Manage whose agent has a token must
-  announce itself (`IRIS_BROKER_URL`) (ADR-0024).
+  announce itself (`IRIS_BROKER_URL`) (ADR-0024). The Octopus process now deploys the broker first.
 - `/config`, `/policy`, `/registry` and `/tenants` need the caller or operator token (ADR-0024).
 - The broker and agent answer 421 to a `Host` that is a public-style DNS name. List yours in `IRIS_ALLOWED_HOSTS`
   (a tailnet name, for instance) (ADR-0023).
 - A tenant's new or changed service gets no request from iris until an operator approves it on the **Services** tab.
   Services registered before the upgrade stay approved (ADR-0025).
-- The pairing command publishes the agent on the address you type, not on every interface.
+- That approval also covers the lease targets the service claims (its name, adapter and `target`), shown beside
+  **Approve**: a re-registration cannot keep its approval and take another service's leases. A service approved on a
+  development build of 0.6.0 needs approving again (#238, ADR-0026).
+- The pairing command publishes the agent on the address you type, not on every interface, and has the agent
+  announce that address (`IRIS_AGENT_URL`).
 - Request bodies are capped at 1 MiB, validation errors no longer echo input, and `/docs`, `/redoc` and
   `/openapi.json` are gone.
 - Containers run read-only, with no capabilities and `no-new-privileges`. The image's dependencies are locked by hash,

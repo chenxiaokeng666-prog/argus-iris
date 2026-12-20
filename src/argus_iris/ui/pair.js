@@ -40,6 +40,8 @@ function pairCommand({ name, address, broker, token, version }) {
     `-e IRIS_AGENT_NODE=${name || "NAME-FOR-THIS-GPU"}`,
     `-e IRIS_AGENT_TOKEN=${token || "PASTE-THE-AGENT-TOKEN"}`,
     `-e "IRIS_BROKER_URL=${broker || "http://BROKER-ADDRESS:8120"}"`,
+    // The broker would otherwise poll the address the announcement came from, which need not be the published one.
+    `-e IRIS_AGENT_URL=http://${address || "GPU-MACHINE-ADDRESS"}:9110`,
     `ghcr.io/smk762/argus-iris:${tag} argus-iris agent`,
   ].join(" ");
 }

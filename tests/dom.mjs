@@ -34,6 +34,7 @@ class Node {
     return node;
   }
   append(...kids) { for (const k of kids) this.childNodes.push(this.adopt(k)); }
+  prepend(...kids) { this.childNodes.unshift(...kids.map((k) => this.adopt(k))); }
   replaceChildren(...kids) {
     for (const k of this.childNodes) k.parentNode = null;
     this.childNodes = [];

@@ -174,6 +174,13 @@ def test_the_registry_shows_everything_an_approval_covers(env) -> None:
         hidden = client.post("/tenants", json=manifest("/admin/\u202estatus"), headers=CALLER).json()["placements"]
         assert "printable ASCII" in hidden[0]["reason"] and "approval" not in hidden[0]
 
+        # A space would let a base_url's path pass for the rest of the row the operator reads.
+        forged = manifest()
+        forged["residents"][0]["base_url"] = "http://x:8000/ takes leases for r"
+        spaced = client.post("/tenants", json=forged, headers=CALLER).json()["placements"]
+        assert "spaces" in spaced[0]["reason"] and "approval" not in spaced[0]
+        assert len(before["approval"]) == 64  # a whole SHA-256: a shortened one can be collided by the registrant
+
 
 def test_an_unapproved_service_gets_no_lease_placed_on_it(env) -> None:
     broker = make([])
@@ -201,3 +208,27 @@ def test_a_caller_cannot_move_a_grandfathered_approval(env) -> None:
     upgraded.registry.register(TenantManifest.model_validate({**manifest(), "node": "gpu1"}))
     upgraded.reconcile()
     assert [(s.node, s.approved) for s in upgraded.registry.services] == [("gpu1", False)]
+
+
+def test_an_approval_covers_the_lease_targets_a_resident_claims(env) -> None:
+    """A manifest that keeps its address and paths but claims another service's leases needs approving again (#238)."""
+    claiming = manifest()
+    claiming["residents"][0]["target"] = "comfyui:flux"
+    lease = {"tenant": "y", "target": "comfyui", "vram_mb": 100}
+    with TestClient(create_app(broker=make([]), poll=False)) as client:
+        client.post("/tenants", json=manifest(), headers=CALLER)
+        seen_before = approvals(client)
+        approve(client, seen_before)
+
+        placed = client.post("/tenants", json=claiming, headers=CALLER).json()["placements"][0]
+        assert placed["approved"] is False
+        assert placed["target"]["lease_targets"] == ["argus-http", "comfyui", "r"]
+        assert client.post("/leases", json=lease, headers=CALLER).json()["base_url"] is None
+        assert approve(client, seen_before).status_code == 409
+
+        approve(client, approvals(client))
+        assert client.post("/leases", json=lease, headers=CALLER).json()["base_url"] == "http://192.0.2.10:8000"
+
+        # Only the service half of a target claims leases: another model of it is not another approval.
+        claiming["residents"][0]["target"] = "comfyui:sdxl"
+        assert client.post("/tenants", json=claiming, headers=CALLER).json()["placements"][0]["approved"] is True

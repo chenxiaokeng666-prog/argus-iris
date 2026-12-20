@@ -182,6 +182,8 @@ function svcBaseUrl() {
   if (svcPathed() && svcForm.dataset.pathPasted) base = "";
   const fixed = PROBE_PATH[f.adapter.value];
   if (fixed && base.endsWith(fixed)) base = base.slice(0, -fixed.length);
+  // The OpenAI base URL these servers print ends in /v1, which is no proxy prefix: their routes are under the root.
+  if (fixed && f.adapter.value !== "comfyui" && svcForm.dataset.pathPasted) base = base.replace(/\/v1$/, "");
   return joinUrl(f.scheme.value, f.host.value, f.port.value, base);
 }
 function svcProbeUrl() {
