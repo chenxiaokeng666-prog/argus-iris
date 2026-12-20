@@ -33,6 +33,11 @@ Notable changes to `argus-iris`. Versions come from git tags via `hatch-vcs`.
   router is evicted with `POST /models/unload`, confirmed by NVML; a single-model server has no unload route and is
   freed only with `evict_by: stop`. Start it with `--metrics`, or iris's `/slots` read keeps it from sleeping. A new
   `source` value, `llama-cpp`, in the read surface. See [compatibility.md](docs/compatibility.md#llamacpps-server).
+- `adapter: vllm` (#207) and `adapter: sglang` (#209): the model each serves and whether it is working. iris frees
+  their memory only with `evict_by: stop`; it calls neither vLLM's sleep mode nor SGLang's
+  `release_memory_occupation`, after which a server answers nothing until woken. Two new `source` values, `vllm` and
+  `sglang`, in the read surface. Not yet tried against a real server. See
+  [compatibility.md](docs/compatibility.md#vllm-and-sglang).
 - `GET /leases`, `GET /queue` and the `lease` events of `GET /events` carry `position`, a queued lease's place in the
   queue (read surface 1.1), and a queued lease is sent again when its place changes. The dashboard lists queued leases
   in the order the broker will serve them, after the granted ones, and shows each one's place (#147).

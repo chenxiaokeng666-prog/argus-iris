@@ -121,6 +121,8 @@ class ResidentSource(StrEnum):
     COMFYUI = "comfyui"
     OLLAMA = "ollama"
     LLAMA_CPP = "llama-cpp"
+    VLLM = "vllm"
+    SGLANG = "sglang"
     ARGUS_HTTP = "argus-http"
     EXTERNAL = "external"  # a configured service outside the suite, read for up/down only
     PROCESS = "process"  # a GPU process no configured service claims
@@ -167,7 +169,7 @@ class ServiceState(BaseModel):
     error: str | None = None
     queue_running: int | None = None
     queue_pending: int | None = None
-    available: list[str] | None = None  # models it has pulled (Ollama); None when it cannot say
+    available: list[str] | None = None  # Ollama: pulled; vLLM, SGLang: served; None: cannot say
     need_mb: int | None = None  # VRAM it takes warm: its configured warm_mb, else the most iris has seen it hold
     room_mb: int | None = None  # the most it can get beside what the node can never free (NodeLedger.held_mb)
     # need_mb > room_mb (#40): admission can never make room for it on this node, whatever it evicts.

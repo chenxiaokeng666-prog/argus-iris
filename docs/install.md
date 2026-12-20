@@ -74,13 +74,14 @@ what each field does.
 ## Change the setup
 
 **Your services.** Each line under `services` in `iris.yaml` is one service: an `id`, the `node` it runs on, an
-`adapter` (`comfyui`, `ollama`, or `external` for anything else with a health check), its `base_url`, and the Docker
+`adapter` (`comfyui`, `ollama`, another one from [compatibility.md](compatibility.md), or `external` for anything else
+with a health check), its `base_url`, and the Docker
 `container` name if it has one.
 
 ```yaml
 services:
   - { id: ollama, node: gpu0, adapter: ollama, base_url: "http://127.0.0.1:11434" }
-  - { id: llm, node: gpu0, adapter: external, base_url: "http://127.0.0.1:8000", health_path: /health, container: vllm }
+  - { id: llm, node: gpu0, adapter: external, base_url: "http://127.0.0.1:1234", health_path: /v1/models, container: lmstudio }
 ```
 
 **Unload idle models.** `policy.yaml` already has idle-kill rules that only report. Add `enforce: true` to the one you

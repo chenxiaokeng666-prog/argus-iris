@@ -32,8 +32,8 @@ are handed over one at a time (#6).
   idle-kill stops its container, and so may admission when a lease needs the room, both only while the matching rule
   is enforced (a rule with nothing but ``enforce: true`` opts it into admission alone). One admission stopped is
   warmed again (the agent starts it) once no lease is active on its node and the node can admit it. A llama-server
-  that is not a router is treated the same way: it has no unload route. A pinned llama-cpp resident is never evicted,
-  but iris does not restore one.
+  that is not a router, a vLLM and an SGLang are treated the same way: iris calls no unload route on them. A pinned
+  llama-cpp, vllm or sglang resident is never evicted, but iris does not restore one.
 """
 
 from __future__ import annotations
@@ -194,7 +194,9 @@ class Residency:
         if state == "cpu":
             # Evicted to the CPU: warm in host RAM, and what it still holds on the GPU is the price of that. A
             # restart would throw the warm copy away, so only once the service has unloaded it fully.
-            if rule.unload_after is not None and rule.idle_kill is not None and idle is not None:
+            # Not a server iris has no unload route for: something else put it to sleep, and here "unload" would be
+            # a container stop.
+            if not fixed and rule.unload_after is not None and rule.idle_kill is not None and idle is not None:
                 left_s = rule.idle_kill + rule.unload_after - idle
                 if left_s <= 0:
                     return "unload", "on the CPU past unload_after: unload fully"
