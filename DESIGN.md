@@ -189,7 +189,8 @@ checkpoint or LoRA is already loaded on the node. A lower job may **backfill** o
 held for the head of the queue.
 
 Waiting raises a lease one class per 300 s. With preemption by priority on, it raises none past `batch`, so a waiting
-`batch` or `background` lease never ties or passes a fresh `interactive` one.
+`batch` or `background` lease never ties or passes a fresh `interactive` one; a `background` lease aged to `batch`
+still goes after a `batch` one.
 
 **Preemption is cooperative.** A CUDA kernel cannot be stopped safely, so the heartbeat response carries
 `yield_requested: true` and the client releases at its next safe point: between atlas tiles, proof seeds, lens batches. A client
@@ -201,7 +202,9 @@ Who is asked (ADR-0022): when a queued request neither fits nor has an eviction 
 class on one node, lowest class first, then the youngest grant, and only as many as free enough by their declared
 footprints, counting what could be evicted once they are gone (shown as "yield + evict"). Where that would not free
 enough, nobody is asked; `realtime` and non-preemptible leases never are. The ask is withdrawn when the waiting request
-goes away. It acts only with `admission: enforce` and `preempt_by_priority: true`; otherwise iris logs whom it would ask.
+goes away or an eviction alone will make room for it; a grace already running carries over to another request that
+takes over the ask at once. It acts only with `admission: enforce` and `preempt_by_priority: true`; otherwise iris logs
+whom it would ask.
 
 **Liveness.**
 

@@ -202,6 +202,60 @@ def test_the_flag_clears_when_the_waiter_spills_elsewhere():
     assert (rec.state, rec.node, held.yield_requested) == ("granted", "gtx1070", False)
 
 
+def test_the_grace_runs_on_when_another_waiter_takes_over_the_ask():
+    w = world()
+    held = bake(w)
+    first = waiter(w, tenant="a")
+    told = w.now
+    beat(w, held)
+    second = waiter(w, tenant="b")
+    advance(w, 100, held, first, second)
+    w.book.release(first.lease_id, LeaseRelease(outcome="cancelled"))
+    assert beat(w, held).yield_requested
+    assert held.expires_at == told + timedelta(seconds=120)
+    advance(w, 20, held, second)
+    assert held.state == "refused"
+
+
+def test_the_ask_is_withdrawn_once_an_eviction_alone_makes_room():
+    w = world()
+    held = bake(w)
+    rec = waiter(w, vram=3000)
+    beat(w, held)
+    w.nodes["rtx4060"] = node("rtx4060", 6000, [res("rtx4060", "xtts", 3000)])
+    w.book.tick()
+    assert w.evicted == [(rec.lease_id, ["rtx4060/xtts"])]
+    assert not held.yield_requested and held.expires_at == w.now + timedelta(seconds=600)
+
+
+def test_a_yield_is_not_counted_twice_for_a_waiter_of_the_same_tenant():
+    w = world()
+    held = bake(w, tenant="t")
+    own = res("rtx4060", "t", 5000, source=ResidentSource.PROCESS).model_copy(update={"tenant": "t"})
+    w.nodes["rtx4060"] = node("rtx4060", 1000, [own])
+    rec = waiter(w, vram=7000, tenant="t")  # the yield leaves 6000 MB
+    assert rec.state == "queued" and not held.yield_requested
+
+
+def test_an_aged_background_waiter_does_not_keep_a_batch_one_from_asking():
+    w = world()
+    held = bake(w)
+    old = waiter(w, priority="background", tenant="other", preemptible=True)
+    advance(w, 400, held, old)
+    new = waiter(w, priority="batch", tenant="third")
+    assert w.book.position(new) == 0
+    assert held.yield_requested
+
+
+def test_the_batch_tie_split_leaves_an_aged_interactive_level_with_a_realtime_one():
+    w = world()
+    w.nodes["rtx4060"] = node("rtx4060", 0)
+    old = waiter(w, priority="interactive", tenant="a")
+    advance(w, 400, old)
+    fresh = waiter(w, priority="realtime", tenant="b")
+    assert (w.book.position(old), w.book.position(fresh)) == (0, 1)
+
+
 def comfy_world(**over) -> tuple[World, object]:
     """A ComfyUI bake with its 9000 MB checkpoint loaded and busy, on a 24 GB card."""
     cfg = config(
